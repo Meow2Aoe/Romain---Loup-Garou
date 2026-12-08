@@ -263,15 +263,15 @@
 		const SET_KEYS = new Set(['players', 'dead', 'lovers', 'doused']);
 		const MAX_OPS_PER_SYNC = 250;
 		const ROLE_INFO = {
-			'Loup-garou': 'Se réveille avec les autres loups et choisit une victime.',
-			'Villageois': 'Aucun pouvoir nocturne. Débusquez les loups pendant le jour.',
-			'Voyante': 'Chaque nuit, découvre le rôle d’un joueur.',
-			'Sorcière': 'Possède une potion de vie et une potion de mort pour la partie.',
-			'Chasseur': 'À sa mort, il peut entraîner un joueur avec lui.',
-			'Cupidon': 'La première nuit, désigne deux amoureux.',
-			'Petite fille': 'Peut discrètement espionner les loups pendant leur réveil.',
-			'Ancien': 'Résiste à une première attaque des loups-garous.',
-			'Salvateur': 'Protège un joueur contre les attaques nocturnes.',
+			'Loup-garou': 'Se réveille pendant le tour des loups et choisit une victime à dévorer.',
+			'Villageois': 'Aucun pouvoir. Trouvez les loups et solotaire pendant le jour.',
+			'Voyante': "À chaque nuit vous pouvez voir le rôle de quelqu'un.",
+			'Sorcière': "Possède une potion qui ramène à la vie et une potion qui tue quelqu'u",
+			'Chasseur': 'Après sa mort, il peut tirer sur un joueur et le tuer.',
+			'Cupidon': 'Lors de la première nuit, il désigne deux amoureux.',
+			'Petite fille': 'Peut discrètement espionner les loups pendant leur tour.',
+			'Ancien': 'Résiste à une première attaque des loups-garous, mais si il est tué par le village tout les villageois perdent leurs pouvoirs',
+			'Salvateur': 'Protège un joueur contre les attaques des loups garous.',
 			'Montreur d’ours': 'Choisit trois personnes pendant la nuit. Si au moins une est un loup, le maître du jeu annonce un grondement.',
 			'Enfant sauvage': 'Choisit un modèle au début de la partie et rejoint les loups si ce modèle meurt.',
 			'Chien-loup': 'Choisit au début de la partie de rejoindre le village ou les loups-garous.',
@@ -279,15 +279,15 @@
 			'Grand méchant loup': 'Peut choisir une victime supplémentaire tant qu’aucun loup-garou n’a été éliminé.',
 			'Loup-garou blanc': 'Loup solitaire qui peut éliminer un loup-garou une nuit sur deux.',
 			'Ange': 'Remporte la partie s’il est éliminé lors du premier vote du village.',
-			'Pyromane': 'Marque des joueurs avec de l’essence puis peut enflammer les joueurs marqués.',
-			'Dormeur': 'Choisit une personne qui ne pourra pas parler pendant le prochain tour de parole. La personne garde son droit de vote, y compris à l’élection du maire.',
-			'Tripidon': 'Désigne trois amoureux pendant la première nuit. Ne peut pas être utilisé avec Cupidon.',
+			'Pyromane': "Peut mettre de l'essence sur des joueurs puis peut enflammer ces joueurs.",
+			'Dormeur': "Choisit une personne qui ne pourra pas parler pendant le prochain jour. La personne n'a pas accès au vote, y compris à celle du maire.",
+			'Tripidon': 'Désigne trois amoureux pendant la première nuit.',
 			'Voyeur': 'Observe si la personne choisie a utilisé un pouvoir ou a été ciblée par les loups pendant la nuit.',
-			'Goblin': 'Désigne une personne dont il mangera la nourriture; cette action se déroule en présentiel.',
-			'Usurpateur': 'Prend un vêtement à une personne et en copie le rôle pour un tour; le maître du jeu applique ses effets.',
+			'Goblin': 'Désigne une personne dont il mangera la nourriture; cette action se déroule irl.',
+			'Usurpateur': 'Vole un vêtement à une personne et en copie le rôle pour un tour puis le mj applique ses effets.',
 			'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
-			'Chaise longue': 'Chaque nuit, change de place en présentiel avec une autre personne. Le maître du jeu confirme le déplacement.',
-			'Doduick': 'Doit énoncer à l’oral une notion de sciences économiques et sociales pendant la nuit. Le maître du jeu décide avant l’aube s’il survit.'
+			'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
+			'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
 		};
 		const ROLE_CATEGORIES = {
 			Vanilla: [
