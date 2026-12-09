@@ -7,6 +7,8 @@
 	<meta http-equiv="Pragma" content="no-cache">
 	<meta http-equiv="Expires" content="0">
 	<meta name="theme-color" content="#ffffff">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com https://*.firebasedatabase.app https://*.firebaseio.com; connect-src 'self' https://www.gstatic.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://romain-loup-garou.firebaseapp.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+	<meta name="referrer" content="no-referrer">
 	<title>Romain - Loup Garou</title>
 	<style>
 		:root {
@@ -491,10 +493,15 @@
 			try {
 				let name = (await fb.get(dbRef(`users/${uid}/name`))).val();
 				if (!name && pendingName && usernameEmail(pendingName) === account.email) {
+					// Réserve d'abord l'identifiant (unique, sans tenir compte des majuscules), puis crée le profil.
+					try { await fb.set(dbRef(`usernames/${pendingName.toLowerCase()}`), uid); }
+					catch (_) { throw new Error('Cet identifiant est déjà pris.'); }
 					name = pendingName;
 					await fb.set(dbRef(`users/${uid}`), { name });
 				}
 				if (!name) throw new Error('Profil introuvable pour ce compte.');
+				// Comptes créés avant la réservation des identifiants : on réserve leur nom à la connexion.
+				fb.set(dbRef(`usernames/${name.toLowerCase()}`), uid).catch(() => {});
 				data.currentUser = name;
 				usersByUid[uid] = { name };
 			} catch (error) {
@@ -530,7 +537,17 @@
 		}
 		function parseGame(raw) {
 			if (typeof raw !== 'string') return null;
-			try { const game = JSON.parse(raw); return isObj(game) ? game : null; } catch (_) { return null; }
+			try { const game = cleanStrings(JSON.parse(raw)); return isObj(game) ? game : null; } catch (_) { return null; }
+		}
+		// N'importe quel compte connecté peut écrire la partie : on neutralise les caractères HTML qu'aucun texte
+		// légitime du jeu ne contient (les identifiants les interdisent), pour qu'une partie piégée ne puisse pas injecter de code.
+		const UNSAFE_CHARS = { '<': '‹', '>': '›', '"': '”', '`': 'ʼ', '&': '＆' };
+		function cleanText(text) { return text.replace(/[<>"`&]/g, char => UNSAFE_CHARS[char]); }
+		function cleanStrings(value) {
+			if (typeof value === 'string') return cleanText(value);
+			if (Array.isArray(value)) return value.map(cleanStrings);
+			if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [cleanText(key), cleanStrings(item)]));
+			return value;
 		}
 		// Partie reçue de Firebase : on y réapplique les modifications locales pas encore envoyées.
 		function receiveGame(raw) {
@@ -617,6 +634,9 @@
 		function themeLabel(theme) { return theme === 'dark' ? '<span class="label-long">Clair</span><span class="label-short">L</span>' : '<span class="label-long">Sombre</span><span class="label-short">S</span>'; }
 		function toggleTheme() { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); }
 		function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
+		// Argument JavaScript dans un attribut onclick : JSON.stringify protège le code, esc protège l'attribut HTML.
+		// (esc seul ne suffit pas : le navigateur retransforme &#39; en apostrophe avant d'exécuter le code.)
+		function jsArg(value) { return esc(JSON.stringify(String(value ?? ''))); }
 		function user() { return data.users.find(item => item.username === data.currentUser) || null; }
 		function isAdmin() { return Boolean(user()?.admin); }
 		function isGM() { return data.game?.gameMaster === data.currentUser; }
@@ -882,7 +902,7 @@
 				const full = assignedElsewhere >= count && current !== role;
 				return `<option value="${esc(role)}" ${current === role ? 'selected' : ''} ${full ? 'disabled' : ''}>${esc(role)}</option>`;
 			}).join('');
-			return `<select aria-label="Rôle de ${esc(name)}" onchange="assignRole('${esc(name)}', this.value)"><option value="">Choisir un rôle</option>${options}</select>`;
+			return `<select aria-label="Rôle de ${esc(name)}" onchange="assignRole(${jsArg(name)}, this.value)"><option value="">Choisir un rôle</option>${options}</select>`;
 		}
 		function assignRole(name, role) {
 			if (!canManage() || data.game.status !== 'lobby') return;
@@ -950,7 +970,7 @@
 		function candidateButtons(kind) {
 			const game = data.game;
 			const selected = game.votes[data.currentUser];
-			return `<div class="vote-grid">${game.players.filter(isAlive).map(name => `<button class="btn vote-card ${selected === name ? 'selected' : ''}" onclick="castVote('${kind}','${esc(name)}')">${esc(name)}${name === game.mayor ? '<small>Maire</small>' : ''}</button>`).join('')}</div>`;
+			return `<div class="vote-grid">${game.players.filter(isAlive).map(name => `<button class="btn vote-card ${selected === name ? 'selected' : ''}" onclick="castVote(${jsArg(kind)}, ${jsArg(name)})">${esc(name)}${name === game.mayor ? '<small>Maire</small>' : ''}</button>`).join('')}</div>`;
 		}
 		function castVote(kind, name) {
 			const game = data.game;
@@ -1010,7 +1030,7 @@
 				const labels = { 'Enfant sauvage': 'Choisir le modèle', Salvateur: 'Protéger', Dormeur: 'Rendre silencieux', Voyeur: 'Observer', Goblin: 'Cible en présentiel', Usurpateur: 'Copier le rôle de' };
 				const prior = stage.role === 'Salvateur' ? game.protectedLastRound : null;
 				const options = game.players.filter(name => isAlive(name) && name !== prior).map(name => `<option value="${esc(name)}">${esc(name)}${stage.role === 'Usurpateur' ? ` · ${esc(game.assignments[name] || 'Sans rôle')}` : ''}</option>`).join('');
-				action = `<div class="form-grid">${selectTarget('night-target', labels[stage.role], options)}<button class="btn" onclick="nightAction('${stage.role}')">Confirmer</button></div>${stage.role === 'Goblin' ? '<p class="player-meta">À réaliser hors du site, en présentiel.</p>' : ''}`;
+				action = `<div class="form-grid">${selectTarget('night-target', labels[stage.role], options)}<button class="btn" onclick="nightAction(${jsArg(stage.role)})">Confirmer</button></div>${stage.role === 'Goblin' ? '<p class="player-meta">À réaliser hors du site, en présentiel.</p>' : ''}`;
 			} else if (stage.role === 'Amoureux') {
 				const lovers = (game.lovers || []).filter(name => game.players.includes(name));
 				action = `<p class="notice">${lovers.length > 1 ? `Les amoureux (${lovers.map(esc).join(', ')}) se reconnaissent.` : 'Aucun couple n’a été formé cette nuit.'}</p><button class="btn btn-primary" onclick="nightAction('Amoureux')">Les amoureux se sont reconnus</button>`;
@@ -1381,8 +1401,8 @@
 					const alive = isAlive(name);
 					const playerStatus = game.status === 'lobby' ? 'Joueur en attente' : alive ? 'En vie' : 'Mort';
 					const role = isGM() && game.status !== 'lobby' ? ` · ${esc(game.assignments[name] || 'Sans rôle attribué')}` : '';
-					const ejectButton = canManage() ? `<button class="btn btn-danger btn-small" aria-label="Éjecter ${esc(name)}" title="Éjecter ${esc(name)}" onclick="ejectPlayer('${esc(name)}')">Éjecter</button>` : '';
-					return `<div class="player-row ${alive ? '' : 'is-dead'}"><div class="player-row-main"><div>${isGM() ? `<button class="player-name-button" onclick="showPlayerInfo('${esc(name)}')">${esc(name)}</button>` : `<span class="player-name">${esc(name)}</span>`}</div>${ejectButton}</div><div class="player-meta"><span class="presence-status ${online ? '' : 'offline'}">${online ? 'En ligne' : 'Hors ligne'}</span> · ${playerStatus}${role}</div></div>`;
+					const ejectButton = canManage() ? `<button class="btn btn-danger btn-small" aria-label="Éjecter ${esc(name)}" title="Éjecter ${esc(name)}" onclick="ejectPlayer(${jsArg(name)})">Éjecter</button>` : '';
+					return `<div class="player-row ${alive ? '' : 'is-dead'}"><div class="player-row-main"><div>${isGM() ? `<button class="player-name-button" onclick="showPlayerInfo(${jsArg(name)})">${esc(name)}</button>` : `<span class="player-name">${esc(name)}</span>`}</div>${ejectButton}</div><div class="player-meta"><span class="presence-status ${online ? '' : 'offline'}">${online ? 'En ligne' : 'Hors ligne'}</span> · ${playerStatus}${role}</div></div>`;
 				}).join('');
 				const aliveCount = game.players.filter(isAlive).length;
 				const deadCount = game.players.length - aliveCount;
