@@ -228,3 +228,5 @@ dialog.player-dialog::backdrop { background: rgba(15, 20, 15, .55); }
 	.debug-player { grid-template-columns: 1fr auto; }
 	.debug-player select { grid-column: 1 / -1; grid-row: 2; }
 }
+.debug-lobby { display: grid; gap: 10px; }
+.debug-lobby p { margin: 0; }
