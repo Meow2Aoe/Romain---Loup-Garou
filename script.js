@@ -98,6 +98,7 @@ let base = null;
 let pending = [];
 let inflight = null;
 let connectionLost = false;
+let sandbox = null; // mode test de l'admin : partie fictive gardée sur cet appareil, jamais envoyée à Firebase
 
 function clone(value) { return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
 function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
@@ -269,6 +270,7 @@ function refreshPeople() {
 		.map(item => ({ username: item.name, admin: item.name.toLowerCase() === ADMIN_USERNAME.toLowerCase() }))
 		.sort((left, right) => left.username.localeCompare(right.username, 'fr'));
 	const online = presenceUids.map(id => usersByUid[id]?.name).filter(Boolean).sort();
+	if (sandbox) { sandbox.realUsers = users; sandbox.realOnline = online; return; }
 	if (same(users, data.users) && same(online, data.online)) return;
 	data.users = users; data.online = online;
 	if (gameLoaded) renderRemote();
@@ -286,6 +288,7 @@ function cleanStrings(value) {
 	return value;
 }
 function receiveGame(raw) {
+	if (sandbox) { sandbox.latestRaw = raw; return; }
 	if (inflight) { deferredGame = raw; return; }
 	let game = parseGame(raw);
 	for (const op of pending) game = applyOp(game, op);
@@ -297,6 +300,7 @@ function receiveGame(raw) {
 	if (first) { booting = false; render(); } else if (changed) renderRemote();
 }
 function save() {
+	if (sandbox) return sandboxSave();
 	if (!uid) return;
 	const ops = diffGame(base, clone(data.game));
 	base = clone(data.game);
@@ -552,6 +556,7 @@ function ejectPlayer(name) {
 	save(); render(); toast(`${name} a été éjecté(e) de la partie.`);
 }
 async function logout() {
+	if (sandbox) exitSandbox();
 	if (data.game?.players?.includes(data.currentUser)) {
 		if (!confirm('Te déconnecter te retire de la partie en cours. Continuer ?')) return;
 		leaveActiveGame(data.currentUser);
@@ -1062,6 +1067,7 @@ function checkWinner() {
 	return false;
 }
 function resetGame() {
+	if (sandbox) return exitSandbox();
 	if (!isAdmin()) return;
 	if (!confirm('Fermer la partie en cours ? Le salon sera supprimé pour tout le monde.')) return;
 	data.game = null; save(); render();
@@ -1134,15 +1140,15 @@ function renderLobby() {
 		const deadCount = game.players.length - aliveCount;
 		const lifeStats = game.status === 'lobby' ? '' : `<span class="stat">${aliveCount} en vie</span><span class="stat">${deadCount} morts</span>`;
 		content = `<section class="panel"><div class="eyebrow">${game.status === 'lobby' ? 'En attente' : 'Partie en cours'}</div><h2>${esc(game.title)}</h2><p class="muted">${game.status === 'lobby' ? 'Les joueurs peuvent rejoindre la préparation depuis leur compte.' : 'La partie est en cours.'}</p><div class="statline"><span class="stat">${game.players.length} / ${game.playerLimit} joueurs</span><span class="stat">MJ : ${esc(game.gameMaster)}</span>${lifeStats}</div>${masterSelect}<div class="divider"></div><h3>Joueurs présents</h3><div class="player-list">${playerRows || '<p class="empty">En attente de joueurs.</p>'}</div></section>
-			<section class="stack ${game.status !== 'lobby' ? 'game-first' : ''}">${game.status === 'lobby' && canManage() ? roleSetup() : ''}${game.status !== 'lobby' ? renderGame() : ''}${isAdmin() ? '<button class="btn btn-danger btn-small" onclick="resetGame()">Fermer la partie</button>' : ''}</section>`;
+			<section class="stack ${game.status !== 'lobby' ? 'game-first' : ''}">${game.status === 'lobby' && canManage() ? roleSetup() : ''}${game.status !== 'lobby' ? renderGame() : ''}${isAdmin() ? `<button class="btn btn-danger btn-small" onclick="resetGame()">${sandbox ? 'Quitter le mode test' : 'Fermer la partie'}</button>` : ''}</section>`;
 	}
 	const gameOnly = Boolean(game && !isAdmin());
 	const intro = gameOnly ? '' : `<section class="intro"><div class="eyebrow">${isAdmin() ? 'Table de contrôle' : 'Bienvenue au village'}</div><h1>La partie commence.</h1></section>`;
 	const connectedRows = connected.map(name => `<div class="presence-row"><span class="player-name">${esc(name)}</span><span class="presence-status">En ligne</span></div>`).join('') || '<p class="player-meta">Personne n’est connecté pour le moment.</p>';
-	const presencePanel = isAdmin() ? `<div class="eyebrow">Présence en direct</div><h3>Connectés au site</h3><p class="muted">${connected.length} en ligne</p><div class="presence-list">${connectedRows}</div>` : '';
+	const presencePanel = isAdmin() ? `${sandbox ? '' : sandboxEntry()}<div class="eyebrow">Présence en direct</div><h3>Connectés au site</h3><p class="muted">${connected.length} en ligne</p><div class="presence-list">${connectedRows}</div>` : '';
 	const helpPanel = `${presencePanel ? '<div class="divider"></div>' : ''}<div class="eyebrow">Rôles</div>${renderRoleCategories(role => `<div class="feed-item"><strong>${esc(role)}</strong><br>${esc(ROLE_INFO[role])}</div>`, 'role-help')}`;
 	const rolesAside = `${presencePanel || helpPanel ? `<aside class="panel">${presencePanel}${helpPanel}</aside>` : ''}`;
-	document.getElementById('app').innerHTML = `${intro}<div class="layout ${isAdmin() ? '' : 'layout-single'}">${content}${rolesAside}</div>`;
+	document.getElementById('app').innerHTML = `${sandboxPanel()}${intro}<div class="layout ${isAdmin() ? '' : 'layout-single'}">${content}${rolesAside}</div>`;
 }
 function renderGame() {
 	const game = data.game;
@@ -1175,7 +1181,188 @@ function renderGame() {
 	const living = game.players.filter(isAlive);
 	return `<section class="panel"><div class="phase-banner"><div class="eyebrow">${game.phase === 'night' ? `Nuit ${game.round}` : game.round ? `Jour ${game.round}` : 'Début de partie'}</div><h2>${esc(phaseLabels[game.phase] || 'Partie')}</h2><p class="muted">${living.length} en vie · ${game.players.length - living.length} morts</p></div>${roleCard}${silenceNote}${body}<div class="divider"></div><h3>Journal du village</h3><div class="feed">${villageHistory(game).slice(0, 5).map(line => `<div class="feed-item">${esc(line)}</div>`).join('')}</div>${canManage() ? '<button class="btn btn-small" style="margin-top:12px" onclick="showGameHistory()">Historique complet</button>' : ''}</section>`;
 }
+// ===================== MODE TEST (ADMIN) =====================
+// Partie fictive avec de faux joueurs, uniquement sur cet appareil. L'admin est le MJ et peut
+// « prendre la place » de n'importe quel joueur pour jouer son rôle. Rien n'est envoyé à Firebase :
+// la vraie partie continue de se synchroniser en arrière-plan et revient à la sortie du mode test.
+const SANDBOX_NAMES = ['Alice', 'Bastien', 'Chloé', 'Dylan', 'Emma', 'Félix', 'Gabin', 'Hugo', 'Inès', 'Jade', 'Kylian', 'Léa', 'Manon', 'Noé', 'Océane', 'Paul', 'Quentin', 'Rose', 'Sacha', 'Tom', 'Ulysse', 'Victor'];
+const SANDBOX_UNDO_LIMIT = 80;
+function sandboxEntry() {
+	return `<details class="accordion debug-entry"><summary>Mode test</summary><div class="accordion-body">
+		<p class="muted">Crée une partie fictive avec de faux joueurs pour tester les rôles, les effets et les événements. Rien n’est envoyé aux autres joueurs, la vraie partie n’est pas touchée.</p>
+		<form class="form-grid" onsubmit="startSandbox(event)"><label>Nombre de faux joueurs<select name="count">${Array.from({ length: 17 }, (_, index) => index + 6).map(count => `<option value="${count}" ${count === 8 ? 'selected' : ''}>${count} joueurs</option>`).join('')}</select></label>
+		<button class="btn btn-primary" type="submit">Lancer le mode test</button></form></div></details><div class="divider"></div>`;
+}
+function startSandbox(event) {
+	event.preventDefault();
+	if (!isAdmin() || sandbox) return;
+	const count = Number(new FormData(event.currentTarget).get('count'));
+	if (!Number.isInteger(count) || count < 6 || count > 22) return toast('Choisis entre 6 et 22 joueurs.');
+	const taken = new Set(data.users.map(item => item.username.toLowerCase()));
+	const names = SANDBOX_NAMES.filter(name => !taken.has(name.toLowerCase())).slice(0, count);
+	for (let index = 1; names.length < count; index++) if (!taken.has(`test${index}`)) names.push(`Test${index}`);
+	sandbox = { admin: data.currentUser, names, realGame: clone(data.game), realUsers: data.users, realOnline: data.online, latestRaw: undefined, undo: [], last: null, toolsOpen: false };
+	data.users = [...data.users, ...names.map(username => ({ username, admin: false }))];
+	data.online = [sandbox.admin, ...names];
+	data.game = {
+		title: 'Partie de test', gameMaster: sandbox.admin, playerLimit: count, status: 'lobby', phase: 'lobby', round: 0,
+		players: names.slice(), roles: { ...DEFAULT_ROLES }, assignments: {}, dead: [], votes: {}, mayor: null, stage: 0, actions: {},
+		history: ['Partie de test : rien n’est envoyé aux autres joueurs.'], auditHistory: [], potions: { save: true, kill: true }, lovers: []
+	};
+	sandbox.last = clone(data.game);
+	render(); window.scrollTo(0, 0); toast('Mode test lancé.');
+}
+function exitSandbox() {
+	if (!sandbox) return;
+	const previous = sandbox;
+	sandbox = null;
+	data.currentUser = previous.admin; data.users = previous.realUsers; data.online = previous.realOnline; data.game = previous.realGame;
+	if (previous.latestRaw !== undefined) receiveGame(previous.latestRaw);
+	render(); toast('Mode test terminé : retour à la vraie partie.');
+}
+function sandboxSave() {
+	const snapshot = clone(data.game);
+	if (same(snapshot, sandbox.last)) return;
+	sandbox.undo.push(sandbox.last);
+	if (sandbox.undo.length > SANDBOX_UNDO_LIMIT) sandbox.undo.shift();
+	sandbox.last = snapshot;
+}
+function sandboxUndo() {
+	if (!sandbox?.undo.length) return toast('Rien à annuler.');
+	data.game = sandbox.undo.pop();
+	sandbox.last = clone(data.game);
+	render(); toast('Dernière action annulée.');
+}
+function sandboxEdit(change) {
+	if (!sandbox || !data.game) return;
+	change(data.game);
+	save(); render();
+}
+function sandboxViewAs(name) {
+	if (!sandbox) return;
+	data.currentUser = sandbox.names.includes(name) ? name : sandbox.admin;
+	render();
+}
+function sandboxActor() {
+	const game = data.game;
+	if (!game || game.status !== 'playing') return null;
+	if (game.pendingHunter) return { name: game.pendingHunter, label: 'Dernier tir du chasseur' };
+	if (game.phase !== 'night') return { name: sandbox.admin, label: 'Le MJ fait avancer la partie' };
+	const stage = currentStages()[game.stage];
+	if (!stage) return { name: sandbox.admin, label: 'Le MJ annonce le matin' };
+	if (stage.gmOnly) return { name: sandbox.admin, label: `${stage.role} (géré par le MJ)` };
+	const roles = stage.roles || [stage.role];
+	const name = game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
+	return { name: name || sandbox.admin, label: name ? `${stage.role} : ${name}` : `${stage.role} : personne en vie, le MJ peut passer` };
+}
+function sandboxGoActor() {
+	const actor = sandboxActor();
+	if (actor) sandboxViewAs(actor.name);
+}
+function shuffled(list) {
+	const copy = list.slice();
+	for (let index = copy.length - 1; index > 0; index--) { const other = Math.floor(Math.random() * (index + 1)); [copy[index], copy[other]] = [copy[other], copy[index]]; }
+	return copy;
+}
+function sandboxClassicRoles() {
+	sandboxEdit(game => {
+		if (game.status !== 'lobby') return;
+		const count = game.players.length;
+		const roles = { ...DEFAULT_ROLES, 'Loup-garou': Math.max(1, Math.floor(count / 4)), Voyante: 1, Sorcière: 1, Chasseur: 1 };
+		if (count >= 8) roles.Cupidon = 1;
+		roles.Villageois = count - Object.values(roles).reduce((sum, value) => sum + value, 0);
+		game.roles = roles; game.assignments = {};
+	});
+	sandboxDealRoles();
+}
+function sandboxDealRoles() {
+	const game = data.game;
+	if (!sandbox || game?.status !== 'lobby') return;
+	const free = [];
+	for (const [role, count] of Object.entries(game.roles)) {
+		const used = Object.values(game.assignments).filter(assigned => assigned === role).length;
+		for (let index = used; index < count; index++) free.push(role);
+	}
+	const waiting = game.players.filter(player => !game.assignments[player]);
+	if (free.length < waiting.length) return toast(`Il manque ${waiting.length - free.length} rôle(s) pour tout le monde.`);
+	sandboxEdit(current => shuffled(free).slice(0, waiting.length).forEach((role, index) => { current.assignments[waiting[index]] = role; }));
+	toast('Rôles distribués au hasard.');
+}
+function sandboxRandomVotes() {
+	sandboxEdit(game => {
+		if (!['election', 'vote'].includes(game.phase)) return;
+		const alive = game.players.filter(isAlive);
+		alive.forEach(voter => {
+			const choices = game.phase === 'election' ? alive : alive.filter(name => name !== voter);
+			game.votes[voter] = choices[Math.floor(Math.random() * choices.length)];
+		});
+	});
+}
+function sandboxAllVote(target) {
+	if (!target) return;
+	sandboxEdit(game => game.players.filter(isAlive).forEach(voter => { game.votes[voter] = target; }));
+}
+function sandboxToggleDead(name) {
+	sandboxEdit(game => {
+		if (game.dead.includes(name)) { game.dead = game.dead.filter(player => player !== name); game.history.unshift(`[Test] ${name} revient à la vie.`); }
+		else { game.dead.push(name); game.history.unshift(`[Test] ${name} est tué(e) par le MJ.`); applyRoleDeathEffects(game, name); }
+	});
+}
+function sandboxSetRole(name, role) {
+	sandboxEdit(game => { game.assignments[name] = role; game.history.unshift(`[Test] ${name} devient ${role}.`); });
+}
+function sandboxPhase(phase) {
+	sandboxEdit(game => {
+		if (game.status === 'lobby') return;
+		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {};
+		if (phase === 'night') {
+			game.round = (game.round || 0) + 1; game.actions = {}; game.silenced = null;
+			game.nightStages = getNightStages(game).map(stage => stage.role);
+			game.history.unshift(`[Test] Saut à la nuit ${game.round}.`);
+		} else {
+			game.history.unshift(`[Test] Saut à : ${{ election: 'élection du maire', day: 'jour', vote: 'vote du village' }[phase]}.`);
+		}
+		game.phase = phase;
+	});
+}
+function sandboxSet(key, value) {
+	sandboxEdit(game => {
+		if (key === 'potion-save') game.potions.save = value;
+		if (key === 'potion-kill') game.potions.kill = value;
+		if (key === 'infection') game.infectionUsed = !value;
+		if (key === 'ancient') game.ancientSaved = !value;
+	});
+}
+function sandboxPanel() {
+	if (!sandbox) return '';
+	const game = data.game;
+	const viewing = data.currentUser === sandbox.admin ? 'MJ (toi)' : data.currentUser;
+	const roleOf = name => game?.assignments?.[name] || 'sans rôle';
+	const viewOptions = [`<option value="">MJ (toi)</option>`, ...sandbox.names.map(name => `<option value="${esc(name)}" ${data.currentUser === name ? 'selected' : ''}>${esc(name)} · ${esc(roleOf(name))}${game && !isAlive(name) ? ' · mort' : ''}</option>`)].join('');
+	const actor = sandboxActor();
+	const actorButton = actor ? `<p class="debug-turn">À jouer : <strong>${esc(actor.label)}</strong></p>${actor.name !== data.currentUser ? `<button class="btn btn-primary" onclick="sandboxGoActor()">Jouer en tant que ${esc(actor.name === sandbox.admin ? 'MJ' : actor.name)}</button>` : ''}` : '';
+	let tools = '';
+	if (game?.status === 'lobby') {
+		tools = `<div class="top-actions"><button class="btn btn-small" onclick="sandboxClassicRoles()">Composition classique</button><button class="btn btn-small" onclick="sandboxDealRoles()">Distribuer les rôles au hasard</button></div><p class="player-meta">Choisis les rôles plus bas (ou la composition classique), distribue-les, puis lance la partie.</p>`;
+	} else if (game) {
+		const alive = game.players.filter(isAlive);
+		const votes = ['election', 'vote'].includes(game.phase) ? `<h3>Votes</h3><div class="top-actions"><button class="btn btn-small" onclick="sandboxRandomVotes()">Votes au hasard</button><select aria-label="Tout le monde vote pour" onchange="sandboxAllVote(this.value)"><option value="">Tout le monde vote pour…</option>${alive.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></div><div class="divider"></div>` : '';
+		const roleOptions = current => Object.keys(ROLE_INFO).map(role => `<option value="${esc(role)}" ${role === current ? 'selected' : ''}>${esc(role)}</option>`).join('');
+		const rows = game.players.map(name => `<div class="debug-player ${isAlive(name) ? '' : 'is-dead'}"><span class="player-name">${esc(name)}${game.mayor === name ? ' · maire' : ''}${(game.lovers || []).includes(name) ? ' · ♥' : ''}${(game.doused || []).includes(name) ? ' · essence' : ''}</span><select aria-label="Rôle de ${esc(name)}" onchange="sandboxSetRole(${jsArg(name)}, this.value)">${roleOptions(game.assignments[name])}</select><button class="btn btn-small ${isAlive(name) ? 'btn-danger' : ''}" onclick="sandboxToggleDead(${jsArg(name)})">${isAlive(name) ? 'Tuer' : 'Ranimer'}</button></div>`).join('');
+		const toggle = (key, label, on) => `<label class="debug-check"><input type="checkbox" ${on ? 'checked' : ''} onchange="sandboxSet('${key}', this.checked)"> ${label}</label>`;
+		tools = `${votes}<h3>Aller à</h3><div class="top-actions"><button class="btn btn-small" onclick="sandboxPhase('night')">Nuit suivante</button><button class="btn btn-small" onclick="sandboxPhase('election')">Élection</button><button class="btn btn-small" onclick="sandboxPhase('day')">Jour</button><button class="btn btn-small" onclick="sandboxPhase('vote')">Vote</button></div>
+			<div class="divider"></div><h3>Pouvoirs restants</h3><div class="debug-checks">${toggle('potion-save', 'Potion de vie', game.potions?.save)}${toggle('potion-kill', 'Potion de mort', game.potions?.kill)}${toggle('infection', 'Infection', !game.infectionUsed)}${toggle('ancient', 'Vie en plus de l’Ancien', !game.ancientSaved)}</div>
+			<div class="divider"></div><h3>Joueurs</h3><div class="debug-players">${rows}</div>`;
+	}
+	return `<section class="panel debug-panel"><div class="debug-head"><div><div class="eyebrow">Mode test · rien n’est envoyé</div><strong>Vue : ${esc(viewing)}${data.currentUser !== sandbox.admin ? ` (${esc(roleOf(data.currentUser))})` : ''}</strong></div><button class="btn btn-danger btn-small" onclick="exitSandbox()">Quitter</button></div>
+		<label>Voir le jeu en tant que<select aria-label="Voir le jeu en tant que" onchange="sandboxViewAs(this.value)">${viewOptions}</select></label>
+		${actorButton}
+		<div class="top-actions debug-row"><button class="btn btn-small" onclick="sandboxUndo()" ${sandbox.undo.length ? '' : 'disabled'}>Annuler la dernière action (${sandbox.undo.length})</button></div>
+		${tools ? `<details class="accordion" ${sandbox.toolsOpen ? 'open' : ''} ontoggle="sandbox.toolsOpen = this.open"><summary>Outils du MJ de test</summary><div class="accordion-body">${tools}</div></details>` : ''}
+	</section>`;
+}
 function render() {
+	if (sandbox && !user()) data.currentUser = sandbox.admin;
 	roleCategoryOpenState = new Set([...document.querySelectorAll('details[data-role-category-key]')].filter(details => details.open).map(details => details.dataset.roleCategoryKey));
 	topbar();
 	if (booting) return renderBoot();

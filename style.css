@@ -212,3 +212,19 @@ dialog.player-dialog::backdrop { background: rgba(15, 20, 15, .55); }
 	.theme-toggle .label-short { display: inline; font-size: 16px; font-weight: 800; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
+.debug-panel { margin-bottom: 18px; border: 2px dashed var(--gold); display: grid; gap: 12px; }
+.debug-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.debug-turn { margin: 0; padding: 10px 12px; background: var(--gold-wash); border-left: 2px solid var(--gold); font-size: 14px; }
+.debug-row { gap: 8px; }
+.debug-entry { margin-bottom: 4px; }
+.debug-players { display: grid; gap: 8px; }
+.debug-player { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.debug-player.is-dead .player-name { text-decoration: line-through; color: var(--muted); }
+.debug-player select { min-width: 0; }
+.debug-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.debug-check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.debug-check input { width: auto; }
+@media (max-width: 480px) {
+	.debug-player { grid-template-columns: 1fr auto; }
+	.debug-player select { grid-column: 1 / -1; grid-row: 2; }
+}
