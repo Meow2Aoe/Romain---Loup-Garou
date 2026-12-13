@@ -260,3 +260,5 @@ textarea:focus { border-color: var(--moss); box-shadow: 0 0 0 2px var(--moss-glo
 	.admin-event { grid-template-columns: 1fr; }
 	textarea { font-size: 16px; }
 }
+.sandbox-seats .debug-player { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+.debug-lobby h3 { margin: 6px 0 0; }
