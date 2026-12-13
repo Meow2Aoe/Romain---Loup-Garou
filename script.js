@@ -803,12 +803,23 @@ function castVote(kind, name) {
 	if (blockedByPause()) return;
 	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !isAlive(name)) return toast('Tu ne peux pas voter pour ce joueur.');
 	if (kind === 'mayor' && game.phase !== 'election' || kind === 'day' && game.phase !== 'vote') return;
+	if (kind === 'day' && game.tieBreak) return toast('Le vote est clos : le maire départage l’égalité.');
 	game.votes[data.currentUser] = name;
 	recordAudit(`Vote pour ${name} (${kind === 'mayor' ? 'élection du maire' : 'vote du village'}).`);
 	save(); render();
 }
 // Votes du tour en cours, visibles par tout le monde (élection du maire et vote du village).
 // Les votes sont remis à zéro à chaque nouveau vote : seuls ceux de ce tour apparaissent.
+function tieBreakPanel() {
+	const game = data.game;
+	const tied = game.tieBreak.filter(isAlive);
+	const buttons = `<div class="vote-grid">${tied.map(name => `<button class="btn vote-card" onclick="if (confirm(${jsArg(`Éliminer ${name} ?`)})) mayorBreakTie(${jsArg(name)})">${esc(name)}</button>`).join('')}</div>`;
+	let action;
+	if (data.currentUser === game.mayor) action = `<p class="notice">Tu es le maire : c’est à toi de choisir qui est éliminé.</p>${buttons}`;
+	else if (canManage()) action = `<p class="notice">En attente du choix de ${esc(game.mayor)}. Si le maire annonce son choix à voix haute, tu peux le saisir à sa place :</p>${buttons}`;
+	else action = `<p class="notice">Le maire ${esc(game.mayor)} choisit qui est éliminé.</p>`;
+	return `<p class="muted">Égalité entre <strong>${tied.map(esc).join(', ')}</strong>. Le maire départage.</p>${action}${voteBoard()}`;
+}
 function voteBoard() {
 	const game = data.game;
 	const voters = game.players.filter(isAlive);
@@ -1122,29 +1133,57 @@ function applyRoleDeathEffects(game, name) {
 }
 function openVote() {
 	if (!canManage() || blockedByPause()) return;
-	data.game.phase = 'vote'; data.game.votes = {}; data.game.history.unshift('Le vote du village est ouvert.'); save(); render();
+	data.game.phase = 'vote'; data.game.votes = {}; data.game.tieBreak = null; data.game.history.unshift('Le vote du village est ouvert.'); save(); render();
 }
 function resolveDayVote() {
 	if (!canManage() || blockedByPause()) return;
+	const game = data.game;
+	if (game.tieBreak) return toast('Égalité : le maire doit d’abord départager.');
 	const tally = voteTally();
 	if (!tally.length) return toast('Aucun vote enregistré.');
-	const tied = tally.length > 1 && tally[0][1] === tally[1][1];
-	if (tied) {
-		data.game.history.unshift('Le vote est à égalité. Le village débat encore.');
-	} else {
-		const victim = tally[0][0]; data.game.dead.push(victim);
-		data.game.history.unshift(`${victim} est éliminé(e) par le village. Son rôle était ${data.game.assignments[victim]}.`);
-		applyRoleDeathEffects(data.game, victim);
-		if (data.game.assignments[victim] === 'Ange' && data.game.round === 1) {
-			data.game.phase = 'ended'; data.game.status = 'ended';
-			data.game.history.unshift(`${victim}, l’Ange, remporte la partie après son élimination au premier vote.`);
+	const tied = tally.filter(([, count]) => count === tally[0][1]).map(([name]) => name);
+	if (tied.length > 1) {
+		// Égalité : le maire (s'il est encore en vie) choisit qui est éliminé parmi les ex æquo.
+		if (game.mayor && game.players.includes(game.mayor) && isAlive(game.mayor)) {
+			game.tieBreak = tied;
+			game.history.unshift(`Égalité entre ${tied.join(', ')}. Le maire ${game.mayor} doit départager.`);
 			save(); render(); return;
 		}
-		if (data.game.assignments[victim] === 'Chasseur') data.game.pendingHunter = victim;
-		if (data.game.pendingHunter) { save(); render(); return; }
+		game.history.unshift('Le vote est à égalité et le village n’a pas de maire pour départager : personne n’est éliminé.');
+		return endDayVote();
 	}
+	villageEliminates(tally[0][0], `${tally[0][0]} est éliminé(e) par le village. Son rôle était ${game.assignments[tally[0][0]]}.`);
+}
+function mayorBreakTie(target) {
+	const game = data.game;
+	if (blockedByPause() || game.phase !== 'vote' || !Array.isArray(game.tieBreak)) return;
+	if (data.currentUser !== game.mayor && !canManage()) return toast('Seul le maire peut départager.');
+	if (!game.tieBreak.includes(target) || !isAlive(target)) return toast('Choisis l’une des personnes à égalité.');
+	const byMayor = data.currentUser === game.mayor;
+	recordAudit(`${byMayor ? 'Le maire' : 'Le MJ, pour le maire,'} départage l’égalité : ${target}.`);
+	villageEliminates(target, `Le maire ${game.mayor} tranche l’égalité : ${target} est éliminé(e). Son rôle était ${game.assignments[target]}.`);
+}
+// Élimination décidée par le village (vote, ou départage du maire), puis suite de la partie.
+function villageEliminates(victim, message) {
+	const game = data.game;
+	game.tieBreak = null;
+	game.dead.push(victim);
+	game.history.unshift(message);
+	applyRoleDeathEffects(game, victim);
+	if (game.assignments[victim] === 'Ange' && game.round === 1) {
+		game.phase = 'ended'; game.status = 'ended';
+		game.history.unshift(`${victim}, l’Ange, remporte la partie après son élimination au premier vote.`);
+		save(); render(); return;
+	}
+	if (game.assignments[victim] === 'Chasseur') game.pendingHunter = victim;
+	if (game.pendingHunter) { save(); render(); return; }
+	endDayVote();
+}
+function endDayVote() {
+	const game = data.game;
+	game.tieBreak = null;
 	if (checkWinner()) return;
-	data.game.phase = 'night'; data.game.round++; data.game.stage = 0; data.game.votes = {}; data.game.actions = {}; data.game.silenced = null; data.game.nightStages = getNightStages(data.game).map(stage => stage.role); save(); render();
+	game.phase = 'night'; game.round++; game.stage = 0; game.votes = {}; game.actions = {}; game.silenced = null; game.nightStages = getNightStages(game).map(stage => stage.role); save(); render();
 }
 function hunterShot(target) {
 	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage()) || blockedByPause()) return;
@@ -1302,7 +1341,7 @@ function renderGame() {
 	} else if (game.phase === 'day') {
 		body = `<p class="muted">${esc(game.history[0] || 'Le village se réveille.')}</p>${canManage() ? '<button class="btn btn-primary full" onclick="openVote()">Ouvrir le vote du village</button>' : '<p class="notice">Discutez ensemble, puis le maître du jeu ouvrira le vote.</p>'}`;
 	} else if (game.phase === 'vote') {
-		body = `<p class="muted">Choisissez qui le village souhaite éliminer. Le maire vote comme les autres.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) ? candidateButtons('day') : '<p class="notice">Tu ne peux pas participer à ce vote.</p>'}${voteBoard()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveDayVote()">Dépouiller les votes</button>` : ''}`;
+		body = game.tieBreak ? tieBreakPanel() : `<p class="muted">Choisissez qui le village souhaite éliminer. Le maire vote comme les autres et départage en cas d’égalité.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) ? candidateButtons('day') : '<p class="notice">Tu ne peux pas participer à ce vote.</p>'}${voteBoard()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveDayVote()">Dépouiller les votes</button>` : ''}`;
 	} else if (game.phase === 'ended') {
 		const lovers = new Set(game.lovers || []);
 		const relationshipLabel = game.lovers.length > 2 ? '· en trouple' : '· en couple';
@@ -1391,6 +1430,7 @@ function sandboxActor() {
 	const game = data.game;
 	if (!game || game.status !== 'playing') return null;
 	if (game.pendingHunter) return { name: game.pendingHunter, label: 'Dernier tir du chasseur' };
+	if (game.phase === 'vote' && game.tieBreak && game.mayor) return { name: game.mayor, label: `Le maire ${game.mayor} départage l’égalité` };
 	if (game.phase !== 'night') return { name: sandbox.gm, label: 'Le MJ fait avancer la partie' };
 	const stage = currentStages()[game.stage];
 	if (!stage) return { name: sandbox.gm, label: 'Le MJ annonce le matin' };
@@ -1571,7 +1611,7 @@ function sandboxSetRole(name, role) {
 function sandboxPhase(phase) {
 	sandboxEdit(game => {
 		if (game.status === 'lobby') return;
-		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {};
+		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
 		if (phase === 'night') {
 			game.round = (game.round || 0) + 1; game.actions = {}; game.silenced = null;
 			game.nightStages = getNightStages(game).map(stage => stage.role);
@@ -1765,7 +1805,7 @@ function adminUndoLast() {
 }
 function startNextNight(game) {
 	game.phase = 'night'; game.status = 'playing'; game.round = (game.round || 0) + 1; game.stage = 0; game.votes = {};
-	game.actions = {}; game.silenced = null; game.pendingHunter = null;
+	game.actions = {}; game.silenced = null; game.pendingHunter = null; game.tieBreak = null;
 	game.nightStages = getNightStages(game).map(stage => stage.role);
 }
 function adminCurrentTurn(game) {
@@ -1777,6 +1817,7 @@ function adminCurrentTurn(game) {
 	}
 	if (game.phase === 'election') return { label: 'Élection du maire', skip: 'Passer l’élection (pas de maire)' };
 	if (game.phase === 'day') return { label: `Jour ${game.round} · discussion`, skip: 'Ouvrir le vote du village' };
+	if (game.phase === 'vote' && game.tieBreak) return { label: `Égalité : le maire ${game.mayor} départage (${game.tieBreak.join(', ')})`, skip: 'Passer le vote (personne n’est éliminé)' };
 	if (game.phase === 'vote') return { label: `Jour ${game.round} · vote du village`, skip: 'Passer le vote (personne n’est éliminé)' };
 	return { label: game.phase };
 }
@@ -1802,7 +1843,7 @@ function adminPhase(phase) {
 	const labels = { night: 'nuit suivante', 'night-restart': 'recommencer cette nuit', election: 'élection du maire', day: 'jour (discussion)', vote: 'vote du village' };
 	if (!labels[phase] || !data.game || data.game.status === 'lobby') return;
 	adminEdit(`Saut à : ${labels[phase]}.`, game => {
-		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {};
+		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
 		if (phase === 'night') { startNextNight(game); game.history.unshift(`La nuit ${game.round} tombe sur le village.`); return; }
 		if (phase === 'night-restart') {
 			game.round = Math.max(1, game.round || 0);
