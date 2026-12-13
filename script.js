@@ -35,7 +35,7 @@ const ROLE_INFO = {
 	'Tripidon': 'Désigne trois amoureux pendant la première nuit.',
 	'Voyeur': 'Observe si la personne choisie a utilisé un pouvoir ou a été ciblée par les loups pendant la nuit.',
 	'Goblin': 'Désigne une personne dont il mangera la nourriture; cette action se déroule irl.',
-	'Usurpateur': 'Rôle solitaire : il gagne seul s’il est le dernier survivant. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour (le MJ applique les effets). Il voit le rôle de chacun dans sa liste, mais chaque rôle affiché a une chance sur deux d’être faux.',
+	'Usurpateur': 'Il gagne seul. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour. Il voit le rôle de chacun dans sa liste, mais chaque rôle a une chance sur quatre d’être un faux.',
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
@@ -58,7 +58,7 @@ const WOLF_SEER = 'Loup-garou voyante';
 const PACK_ROLES = ['Loup-garou', "L'infect père des loups", 'Grand méchant loup'];
 const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER];
 const NIGHT_ORDER = [
-	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour. Le MJ appliquera les effets. Attention : chaque rôle affiché a une chance sur deux d’être faux.' },
+	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour. Le MJ appliquera les effets. Attention : chaque rôle affiché a une chance sur quatre d’être faux.' },
 	{ role: 'Cupidon', firstNight: true, prompt: 'Désigne deux joueurs qui seront amoureux.' },
 	{ role: 'Tripidon', firstNight: true, prompt: 'Désigne trois joueurs qui formeront un trouple.' },
 	{ role: 'Amoureux', firstNight: true, gmOnly: true, when: game => game.players.some(player => isAlive(player) && ['Cupidon', 'Tripidon'].includes(game.assignments[player])), prompt: 'Les amoureux se réveillent et se reconnaissent. Le MJ confirme quand c’est fait.' },
@@ -1229,17 +1229,17 @@ function chooseMayorSuccessor(target) {
 	recordAudit(`${data.currentUser === previous ? 'Le maire mort' : 'Le MJ, pour le maire mort,'} désigne ${target} comme successeur.`);
 	resumeAfterDeath();
 }
-// Rôle montré à l'Usurpateur pour un joueur : une fois sur deux le vrai, sinon un faux pris dans la composition.
+// Rôle montré à l'Usurpateur pour un joueur : trois fois sur quatre le vrai, sinon un faux pris dans la composition.
 // Le tirage dépend de la partie, de la nuit et du joueur : il reste le même à chaque affichage de la nuit.
 function usurperShownRole(game, name) {
 	const truth = game.assignments[name] || 'Sans rôle';
 	let hash = 2166136261;
 	for (const char of `${game.title}|${game.gameMaster}|${game.round}|${name}|${game.players.join(',')}`) { hash ^= char.codePointAt(0); hash = Math.imul(hash, 16777619); }
 	hash >>>= 0;
-	if (hash % 2 === 0) return truth;
+	if (hash % 4 !== 0) return truth;
 	const inGame = Object.entries(game.roles || {}).filter(([role, count]) => count > 0 && role !== truth).map(([role]) => role);
 	const pool = inGame.length ? inGame : Object.keys(ROLE_INFO).filter(role => role !== truth);
-	return pool[(hash >>> 1) % pool.length];
+	return pool[(hash >>> 2) % pool.length];
 }
 function checkWinner() {
 	const game = data.game;
