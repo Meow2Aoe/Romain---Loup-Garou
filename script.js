@@ -618,6 +618,7 @@ function leaveActiveGame(name) {
 	game.lovers = game.lovers.filter(player => player !== name);
 	if (game.mayor === name) game.mayor = null;
 	if (game.pendingHunter === name) game.pendingHunter = null;
+	if (game.pendingMayor === name) game.pendingMayor = null;
 	if (game.silenced === name) game.silenced = null;
 	game.doused = (game.doused || []).filter(player => player !== name);
 	for (const action of Object.values(game.actions)) {
@@ -1110,11 +1111,10 @@ function finishNight() {
 	game.history.unshift(deaths.length ? `À l’aube, ${deaths.join(' et ')} ${deaths.length > 1 ? 'sont retrouvés morts' : 'est retrouvé(e) mort(e)'}.` : 'À l’aube, le village découvre que personne n’est mort cette nuit.');
 	deaths.forEach(name => applyRoleDeathEffects(game, name));
 	game.pendingHunter = deaths.find(name => game.assignments[name] === 'Chasseur') || game.pendingHunter || null;
-	if (game.pendingHunter) { save(); render(); return; }
-	if (checkWinner()) return;
-	game.phase = game.round === 1 && !game.mayor ? 'election' : 'day'; game.stage = 0; save(); render();
+	resumeAfterDeath();
 }
 function applyRoleDeathEffects(game, name) {
+	if (game.mayor === name && !game.pendingMayor) game.pendingMayor = name;
 	for (const [player, role] of Object.entries(game.assignments)) {
 		if (role === 'Enfant sauvage' && game.actions['Enfant sauvage']?.model === name && isAlive(player)) {
 			game.assignments[player] = 'Loup-garou';
@@ -1176,8 +1176,7 @@ function villageEliminates(victim, message) {
 		save(); render(); return;
 	}
 	if (game.assignments[victim] === 'Chasseur') game.pendingHunter = victim;
-	if (game.pendingHunter) { save(); render(); return; }
-	endDayVote();
+	resumeAfterDeath();
 }
 function endDayVote() {
 	const game = data.game;
@@ -1191,19 +1190,37 @@ function hunterShot(target) {
 	if (target && isAlive(target)) {
 		data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
 		if (data.game.assignments[target] === 'Chasseur' && !data.game.pendingHunter) data.game.pendingHunter = target;
-		if (data.game.pendingHunter) { save(); render(); return; }
 	}
-	if (checkWinner()) return;
+	resumeAfterDeath();
+}
+// Suite de la partie après des morts : on attend d'abord le tir du Chasseur, puis la victoire éventuelle,
+// puis la succession du maire, avant de passer au jour (morts de la nuit) ou à la nuit (morts du vote).
+function resumeAfterDeath() {
 	const game = data.game;
+	if (game.pendingHunter) { save(); render(); return; }
+	if (checkWinner()) { game.pendingMayor = null; save(); render(); return; }
+	if (game.pendingMayor) {
+		const successors = game.players.filter(name => isAlive(name));
+		if (successors.length) { save(); render(); return; }
+		game.pendingMayor = null; game.mayor = null;
+	}
 	if (game.phase === 'night') {
-		// Le Chasseur est mort pendant la nuit : le village se réveille ensuite (élection du maire au premier tour).
 		game.phase = game.round === 1 && !game.mayor ? 'election' : 'day'; game.stage = 0; game.votes = {};
-	} else {
-		// Le Chasseur est mort pendant le vote : la nuit suivante commence.
-		game.phase = 'night'; game.round++; game.stage = 0; game.votes = {}; game.actions = {}; game.silenced = null;
-		game.nightStages = getNightStages(game).map(stage => stage.role);
+	} else if (game.phase === 'vote') {
+		startNextNight(game);
 	}
 	save(); render();
+}
+function chooseMayorSuccessor(target) {
+	const game = data.game;
+	if (!game?.pendingMayor || blockedByPause()) return;
+	if (data.currentUser !== game.pendingMayor && !canManage()) return toast('Seul le maire qui vient de mourir choisit son successeur.');
+	if (!game.players.includes(target) || !isAlive(target)) return toast('Choisis un joueur encore en vie.');
+	const previous = game.pendingMayor;
+	game.mayor = target; game.pendingMayor = null;
+	game.history.unshift(`Avant de mourir, ${previous} désigne ${target} comme nouveau maire.`);
+	recordAudit(`${data.currentUser === previous ? 'Le maire mort' : 'Le MJ, pour le maire mort,'} désigne ${target} comme successeur.`);
+	resumeAfterDeath();
 }
 function checkWinner() {
 	const game = data.game;
@@ -1237,7 +1254,7 @@ function restartGame() {
 	game.assignments = {}; game.dead = []; game.votes = {}; game.mayor = null;
 	game.actions = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
 	game.lovers = []; game.potions = { save: true, kill: true }; game.nightStages = [];
-	game.pendingHunter = null; game.silenced = null; game.doused = []; game.protectedLastRound = null;
+	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.doused = []; game.protectedLastRound = null;
 	game.ancientSaved = false; game.infectionUsed = false;
 	save(); render(); toast('La partie est prête à être relancée.');
 }
@@ -1325,6 +1342,12 @@ function renderGame() {
 		const options = game.players.filter(name => isAlive(name) && name !== game.pendingHunter).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 		const hunterControls = data.currentUser === game.pendingHunter ? `<select id="hunter-target"><option value="">Ne tirer sur personne</option>${options}</select><button class="btn btn-primary full" style="margin-top:10px" onclick="hunterShot(document.getElementById('hunter-target').value)">Confirmer le tir</button>` : canManage() ? `<p class="notice">En attente du choix de ${esc(game.pendingHunter)}.</p><button class="btn btn-quiet full" onclick="hunterShot('')">Continuer sans tir</button>` : '<p class="notice">Le Chasseur choisit sa cible.</p>';
 		return `<section class="panel"><h3>Dernier tir du chasseur</h3><p class="muted">${esc(game.pendingHunter)} peut entraîner un joueur avec lui.</p>${hunterControls}</section>`;
+	}
+	if (game.pendingMayor && game.status === 'playing') {
+		const options = game.players.filter(isAlive).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+		const choose = `<select id="mayor-successor" aria-label="Nouveau maire">${options}</select><button class="btn btn-primary full" style="margin-top:10px" onclick="chooseMayorSuccessor(document.getElementById('mayor-successor').value)">Désigner le nouveau maire</button>`;
+		const controls = data.currentUser === game.pendingMayor ? `<p class="notice">Tu étais le maire : choisis qui te succède.</p>${choose}` : canManage() ? `<p class="notice">En attente du choix de ${esc(game.pendingMayor)}. Tu peux le saisir à sa place :</p>${choose}` : `<p class="notice">${esc(game.pendingMayor)} choisit le nouveau maire.</p>`;
+		return `<section class="panel"><h3>Succession du maire</h3><p class="muted">Le maire ${esc(game.pendingMayor)} est mort. Il désigne son successeur parmi les vivants.</p>${controls}</section>`;
 	}
 	const ownRole = game.assignments[data.currentUser];
 	const voyantResult = ownRole === 'Voyante' ? game.actions.Voyante : ownRole === WOLF_SEER && game.actions[WOLF_SEER]?.target ? game.actions[WOLF_SEER] : null;
@@ -1430,6 +1453,7 @@ function sandboxActor() {
 	const game = data.game;
 	if (!game || game.status !== 'playing') return null;
 	if (game.pendingHunter) return { name: game.pendingHunter, label: 'Dernier tir du chasseur' };
+	if (game.pendingMayor) return { name: game.pendingMayor, label: `${game.pendingMayor} désigne le nouveau maire` };
 	if (game.phase === 'vote' && game.tieBreak && game.mayor) return { name: game.mayor, label: `Le maire ${game.mayor} départage l’égalité` };
 	if (game.phase !== 'night') return { name: sandbox.gm, label: 'Le MJ fait avancer la partie' };
 	const stage = currentStages()[game.stage];
@@ -1611,7 +1635,7 @@ function sandboxSetRole(name, role) {
 function sandboxPhase(phase) {
 	sandboxEdit(game => {
 		if (game.status === 'lobby') return;
-		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
+		game.status = 'playing'; game.pendingHunter = null; game.pendingMayor = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
 		if (phase === 'night') {
 			game.round = (game.round || 0) + 1; game.actions = {}; game.silenced = null;
 			game.nightStages = getNightStages(game).map(stage => stage.role);
@@ -1805,12 +1829,13 @@ function adminUndoLast() {
 }
 function startNextNight(game) {
 	game.phase = 'night'; game.status = 'playing'; game.round = (game.round || 0) + 1; game.stage = 0; game.votes = {};
-	game.actions = {}; game.silenced = null; game.pendingHunter = null; game.tieBreak = null;
+	game.actions = {}; game.silenced = null; game.pendingHunter = null; game.pendingMayor = null; game.tieBreak = null;
 	game.nightStages = getNightStages(game).map(stage => stage.role);
 }
 function adminCurrentTurn(game) {
 	if (game.status === 'ended') return { label: 'Partie terminée' };
 	if (game.pendingHunter) return { label: `Dernier tir du chasseur (${game.pendingHunter})`, skip: 'Annuler le tir du chasseur' };
+	if (game.pendingMayor) return { label: `Succession du maire (${game.pendingMayor})`, skip: 'Passer (pas de nouveau maire)' };
 	if (game.phase === 'night') {
 		const stage = currentStages()[game.stage];
 		return stage ? { label: `Nuit ${game.round} · tour : ${stage.role}`, skip: `Passer le tour : ${stage.role}` } : { label: `Nuit ${game.round} · tous les rôles ont agi`, skip: 'Annoncer le matin (résoudre la nuit)' };
@@ -1825,6 +1850,7 @@ function adminSkip() {
 	const game = data.game;
 	if (!game || game.status !== 'playing') return;
 	if (game.pendingHunter) return adminEdit(`Annule le tir de ${game.pendingHunter}.`, () => { asManager(() => hunterShot('')); });
+	if (game.pendingMayor) return adminEdit('Passe la succession du maire.', current => { current.history.unshift(`${current.pendingMayor} ne désigne pas de successeur : le village n’a plus de maire.`); current.pendingMayor = null; current.mayor = null; resumeAfterDeath(); });
 	if (game.phase === 'night') {
 		const stage = currentStages()[game.stage];
 		if (stage) return adminEdit(`Passe le tour de ${stage.role}.`, current => { current.stage++; });
@@ -1843,7 +1869,7 @@ function adminPhase(phase) {
 	const labels = { night: 'nuit suivante', 'night-restart': 'recommencer cette nuit', election: 'élection du maire', day: 'jour (discussion)', vote: 'vote du village' };
 	if (!labels[phase] || !data.game || data.game.status === 'lobby') return;
 	adminEdit(`Saut à : ${labels[phase]}.`, game => {
-		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
+		game.status = 'playing'; game.pendingHunter = null; game.pendingMayor = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
 		if (phase === 'night') { startNextNight(game); game.history.unshift(`La nuit ${game.round} tombe sur le village.`); return; }
 		if (phase === 'night-restart') {
 			game.round = Math.max(1, game.round || 0);
@@ -1948,7 +1974,7 @@ function adminVillageEvent(kind = document.getElementById('admin-village-event')
 		bear: ['L’ours gronde', current => { current.history.unshift('L’ours gronde cette nuit.'); }],
 		'no-mayor': ['Retire le maire', current => { if (!current.mayor) return false; current.history.unshift(`${current.mayor} n’est plus maire.`); current.mayor = null; }],
 		'clear-votes': ['Efface les votes', current => { current.votes = {}; }],
-		'revive-all': ['Ranime tout le monde', current => { current.dead = []; current.pendingHunter = null; current.history.unshift('Miracle : tous les villageois reviennent à la vie !'); }],
+		'revive-all': ['Ranime tout le monde', current => { current.dead = []; current.pendingHunter = null; current.pendingMayor = null; current.history.unshift('Miracle : tous les villageois reviennent à la vie !'); }],
 		'refresh-stages': ['Recalcule l’ordre de la nuit', current => {
 			if (current.phase !== 'night') return false;
 			const role = currentStages()[current.stage]?.role;
@@ -1983,7 +2009,7 @@ function adminVictory(kind) {
 	let text = messages[kind];
 	if (kind === 'custom') text = cleanText((prompt('Message de fin de partie :', '') || '').trim()).slice(0, 200);
 	if (!text || !confirm(`Terminer la partie maintenant ?\n\n« ${text} »`)) return;
-	adminEdit(`Termine la partie : ${text}`, game => { game.phase = 'ended'; game.status = 'ended'; game.pendingHunter = null; game.paused = false; game.history.unshift(text); });
+	adminEdit(`Termine la partie : ${text}`, game => { game.phase = 'ended'; game.status = 'ended'; game.pendingHunter = null; game.pendingMayor = null; game.paused = false; game.history.unshift(text); });
 }
 function adminSetMaster(name) {
 	const game = data.game;
