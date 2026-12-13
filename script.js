@@ -58,7 +58,7 @@ const WOLF_SEER = 'Loup-garou voyante';
 const PACK_ROLES = ['Loup-garou', "L'infect père des loups", 'Grand méchant loup'];
 const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER];
 const NIGHT_ORDER = [
-	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour. Le MJ appliquera les effets. Attention : chaque rôle affiché a une chance sur quatre d’être faux.' },
+	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour : la partie applique son pouvoir automatiquement. Attention : chaque rôle affiché a une chance sur quatre d’être faux.' },
 	{ role: 'Cupidon', firstNight: true, prompt: 'Désigne deux joueurs qui seront amoureux.' },
 	{ role: 'Tripidon', firstNight: true, prompt: 'Désigne trois joueurs qui formeront un trouple.' },
 	{ role: 'Amoureux', firstNight: true, gmOnly: true, when: game => game.players.some(player => isAlive(player) && ['Cupidon', 'Tripidon'].includes(game.assignments[player])), prompt: 'Les amoureux se réveillent et se reconnaissent. Le MJ confirme quand c’est fait.' },
@@ -80,6 +80,14 @@ const NIGHT_ORDER = [
 	{ role: 'Voyeur', prompt: 'Observe si la personne choisie utilise un pouvoir ou est ciblée par les loups cette nuit.' },
 	{ role: 'Doduick', gmOnly: true, prompt: 'Le joueur doit énoncer à l’oral une notion de SES. Le MJ décide s’il survit.' }
 ];
+// Pouvoir volé par l'Usurpateur (pour la nuit et le jour qui suit), appliqué par la partie elle-même :
+// - tour en plus juste après celui du rôle copié (ressources partagées : s'il reste une infection, une potion…) ;
+// - rôles d'information : le rôle copié est révélé à tout le village au lever du jour ;
+// - rôles de la meute : il se réveille et vote avec les loups ;
+// - Chasseur / Ancien : effets passifs (tir à sa mort, résiste à une attaque des loups).
+const USURP_PREFIX = 'Usurpateur:';
+const USURP_TURN_ROLES = ["L'infect père des loups", 'Grand méchant loup', 'Sorcière', 'Salvateur', 'Dormeur', 'Loup-garou blanc', 'Pyromane'];
+const USURP_REVEAL_ROLES = ['Voyante', 'Loup-garou voyante', 'Voyeur', 'Montreur d’ours'];
 const DEFAULT_ROLES = Object.fromEntries(Object.keys(ROLE_INFO).map(role => [role, 0]));
 let data = { users: [], currentUser: null, game: null, online: [] };
 let authMode = 'login';
@@ -434,12 +442,22 @@ function blockedByPause() { if (!data.game?.paused || realAdmin()) return false;
 function isGM() { return data.game?.gameMaster === data.currentUser; }
 function canManage() { return isAdmin() || isGM(); }
 function isAlive(name) { return !data.game?.dead.includes(name); }
+// Rôle copié par ce joueur s'il est l'Usurpateur et que la copie vaut encore pour ce tour (nuit + jour suivant).
+function usurperCopy(game, name) {
+	const usurp = game?.actions?.Usurpateur;
+	if (!usurp || usurp.player !== name || game.assignments[name] !== 'Usurpateur' || usurp.expiresAfterRound !== game.round) return null;
+	return usurp.copiedRole || null;
+}
+function isHunter(game, name) { return game.assignments[name] === 'Chasseur' || usurperCopy(game, name) === 'Chasseur'; }
 function hasNightRole(role) {
 	const game = data.game;
 	const stage = currentStages()[game.stage];
 	if (!stage) return false;
+	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser)) return false;
+	if (stage.echo) return role === stage.role && game.actions.Usurpateur?.player === data.currentUser;
 	const roles = stage.roles || [stage.role];
-	return game.players.includes(data.currentUser) && isAlive(data.currentUser) && roles.includes(game.assignments[data.currentUser]) && (role === stage.role || roles.includes(role));
+	const copied = stage.role === 'Loups-garous' ? usurperCopy(game, data.currentUser) : null;
+	return (roles.includes(game.assignments[data.currentUser]) || Boolean(copied && roles.includes(copied))) && (role === stage.role || roles.includes(role));
 }
 function canSubmitRoleAction(role) {
 	const stage = currentStages()[data.game?.stage];
@@ -637,7 +655,8 @@ function refreshNightStagesAfterRemoval(game) {
 	if (game.status !== 'playing' || !Array.isArray(game.nightStages)) return;
 	const currentRole = game.nightStages[game.stage];
 	const remaining = game.nightStages.filter(stageRole => {
-		const stage = NIGHT_ORDER.find(item => item.role === stageRole);
+		const stage = stageFor(stageRole);
+		if (stage?.echo) return game.players.includes(game.actions.Usurpateur?.player) && isAlive(game.actions.Usurpateur.player);
 		return stage && stageIsPresent(game, stage);
 	});
 	game.nightStages = remaining;
@@ -854,10 +873,26 @@ function stageIsPresent(game, stage) {
 function getNightStages(game) {
 	return NIGHT_ORDER.filter(stage => (!stage.firstNight || game.round === 1) && (!stage.everyOtherNight || game.round % 2 === 0) && stageIsPresent(game, stage));
 }
+function stageFor(role) {
+	if (typeof role === 'string' && role.startsWith(USURP_PREFIX)) {
+		const copy = role.slice(USURP_PREFIX.length);
+		return { role, copy, echo: true, label: `Usurpateur (${copy})`, prompt: `L’Usurpateur utilise le pouvoir volé : ${copy}.` };
+	}
+	return NIGHT_ORDER.find(stage => stage.role === role);
+}
 function currentStages() {
 	const game = data.game;
-	if (Array.isArray(game.nightStages)) return game.nightStages.map(role => NIGHT_ORDER.find(stage => stage.role === role)).filter(Boolean);
+	if (Array.isArray(game.nightStages)) return game.nightStages.map(stageFor).filter(Boolean);
 	return getNightStages(game);
+}
+// Place le tour volé juste après celui du rôle copié (ou là où il aurait été s'il est absent).
+function insertUsurperStage(game, copied) {
+	if (!Array.isArray(game.nightStages)) game.nightStages = currentStages().map(stage => stage.role);
+	const order = role => NIGHT_ORDER.findIndex(stage => stage.role === (role.startsWith(USURP_PREFIX) ? role.slice(USURP_PREFIX.length) : role));
+	const wanted = order(copied);
+	let position = game.stage + 1;
+	for (let index = game.stage + 1; index < game.nightStages.length; index++) if (order(game.nightStages[index]) <= wanted) position = index + 1;
+	game.nightStages.splice(position, 0, USURP_PREFIX + copied);
 }
 function stagePanel() {
 	const game = data.game;
@@ -866,12 +901,14 @@ function stagePanel() {
 	if (!stage) return isGM()
 		? `<div class="notice">Tous les rôles nocturnes ont agi.</div><button class="btn btn-primary full" onclick="finishNight()">Annoncer le matin</button>`
 		: '<p class="notice">En attente du maître du jeu.</p>';
-	const order = stages.map((item, index) => `<div class="phase-step ${index === game.stage ? 'active' : ''}">${index + 1}. ${esc(item.role)}</div>`).join('');
+	const order = stages.map((item, index) => `<div class="phase-step ${index === game.stage ? 'active' : ''}">${index + 1}. ${esc(item.label || item.role)}</div>`).join('');
 	const targets = game.players.filter(isAlive).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 	const selectTarget = (id, label, options = targets) => `<label>${label}<select id="${id}">${options}</select></label>`;
 	const multiTargets = (role, count) => Array.from({ length: count }, (_, index) => selectTarget(`${role}-target-${index + 1}`, `Personne ${index + 1}`)).join('');
 	let action = '';
-	if (stage.role === 'Cupidon') {
+	if (stage.echo) {
+		action = usurperEchoPanel(stage.copy);
+	} else if (stage.role === 'Cupidon') {
 		const choices = game.players.filter(isAlive).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 		action = `<div class="form-grid"><label>Premier amoureux<select id="lover-one">${choices}</select></label><label>Second amoureux<select id="lover-two">${choices}</select></label><button class="btn" onclick="nightAction('Cupidon')">Désigner les amoureux</button></div>`;
 	} else if (stage.role === 'Tripidon') {
@@ -942,7 +979,7 @@ function stagePanel() {
 		action = '<p class="notice">Ton action est enregistrée. Le maître du jeu peut poursuivre.</p>';
 	}
 	const skipButton = canManage() && !submitted && !(stage.role === 'Doduick' && !submitted) ? '<button class="btn btn-quiet full" onclick="advanceStage()">Passer ce rôle</button>' : '';
-	return `<div class="phase-order">${order}</div><h3>${esc(stage.role)} se réveille</h3><p class="muted">${esc(stage.prompt)}</p>${action}${canManage() && submitted ? '<button class="btn btn-primary full" onclick="advanceStage()">Continuer</button>' : ''}<div class="divider"></div>${skipButton}`;
+	return `<div class="phase-order">${order}</div><h3>${esc(stage.label || stage.role)} se réveille</h3><p class="muted">${esc(stage.prompt)}</p>${action}${canManage() && submitted ? '<button class="btn btn-primary full" onclick="advanceStage()">Continuer</button>' : ''}<div class="divider"></div>${skipButton}`;
 }
 function nightAction(role, decision = null) {
 	const game = data.game;
@@ -993,8 +1030,11 @@ function nightAction(role, decision = null) {
 		game.history.unshift(`Le Goblin prévoit de manger la nourriture de ${target} (action en présentiel).`);
 	} else if (role === 'Usurpateur') {
 		const target = document.getElementById('night-target').value;
-		game.actions[role] = { target, copiedRole: game.assignments[target], expiresAfterRound: game.round };
-		game.history.unshift(`L’Usurpateur prend la veste de ${target}; le MJ applique temporairement les effets de son rôle.`);
+		if (!target || target === data.currentUser) return toast('Choisis une autre personne.');
+		const copiedRole = game.assignments[target] || null;
+		game.actions[role] = { player: data.currentUser, target, copiedRole, expiresAfterRound: game.round };
+		game.history.unshift(`L’Usurpateur vole un vêtement à ${target}.`);
+		if (USURP_TURN_ROLES.includes(copiedRole)) insertUsurperStage(game, copiedRole);
 	} else if (role === 'Doduick') {
 		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
 		if (!player || !decision) return toast('Le MJ doit décider si Doduick survit.');
@@ -1054,6 +1094,96 @@ function nightAction(role, decision = null) {
 	game.stage++;
 	save(); render();
 }
+// ----- Pouvoir volé par l'Usurpateur -----
+function usurperCopyNote(copied) {
+	if (USURP_TURN_ROLES.includes(copied)) return `Tu as un tour en plus cette nuit, juste après celui du rôle copié${PACK_ROLES.includes(copied) ? ', et tu votes aussi avec la meute' : ''}. S’il ne reste plus de pouvoir à utiliser, ton tour est vide.`;
+	if (USURP_REVEAL_ROLES.includes(copied)) return 'Ce rôle sera révélé à tout le village au lever du jour.';
+	if (PACK_ROLES.includes(copied)) return 'Tu te réveilles avec la meute et tu peux choisir la victime.';
+	if (copied === 'Chasseur') return 'Si tu meurs avant la prochaine nuit, tu pourras tirer sur quelqu’un.';
+	if (copied === 'Ancien') return 'Tu résistes à une attaque des loups cette nuit.';
+	return 'Ce rôle n’a pas de pouvoir utilisable : rien ne se passe.';
+}
+function usurperEchoPanel(copy) {
+	const game = data.game;
+	const me = game.actions.Usurpateur?.player;
+	const victim = game.actions.Loups?.saved ? null : game.actions.Loups?.target;
+	const options = list => list.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+	const pick = (label, list, empty = '') => `<label>${label}<select id="usurp-target">${empty ? `<option value="">${empty}</option>` : ''}${options(list)}</select></label>`;
+	const button = (label, decision, kind = 'btn') => `<button class="${kind}" onclick="usurperEchoAction(${jsArg(decision)})">${label}</button>`;
+	const nothing = reason => `<p class="notice">${reason}</p>${button('Continuer', 'none', 'btn btn-primary')}`;
+	const alive = game.players.filter(isAlive);
+	if (copy === INFECT_ROLE) {
+		if (game.infectionUsed || game.actions[INFECT_ROLE]?.infect) return nothing('L’infection a déjà été utilisée : il n’y a plus rien à voler.');
+		if (!victim) return nothing('La meute n’a pas de victime à infecter cette nuit.');
+		return `<p class="notice">Victime de la meute : <strong>${esc(victim)}</strong>.</p><div class="top-actions">${button(`Infecter ${esc(victim)}`, 'infect', 'btn btn-primary')}${button('Ne pas infecter', 'none')}</div>`;
+	}
+	if (copy === 'Grand méchant loup') {
+		if (game.actions['Grand méchant loup']?.target) return nothing('Le Grand méchant loup a déjà pris une victime supplémentaire cette nuit.');
+		return `<div class="form-grid">${pick('Victime supplémentaire', alive.filter(name => name !== victim && name !== me && !WOLF_CAMP.includes(game.assignments[name])), 'Ne pas en choisir')}${button('Valider', 'pick')}</div>`;
+	}
+	if (copy === 'Sorcière') {
+		const canSave = game.potions.save && victim;
+		const canKill = game.potions.kill && !game.actions.Sorcière?.target;
+		if (!canSave && !canKill) return nothing('Les potions de la Sorcière sont déjà utilisées.');
+		return `<div class="form-grid">${victim ? `<p class="muted">Victime des loups : <strong>${esc(victim)}</strong></p>` : '<p class="muted">Les loups n’ont pas de victime à sauver.</p>'}
+			${canSave ? `<div class="top-actions">${button(`Sauver ${esc(victim)}`, 'save', 'btn btn-small')}</div>` : '<p class="player-meta">Potion de vie indisponible.</p>'}
+			${canKill ? pick('Potion de mort', alive.filter(name => name !== me), 'Ne pas utiliser') : '<p class="player-meta">Potion de mort indisponible.</p>'}
+			${button('Terminer', 'pick')}</div>`;
+	}
+	if (copy === 'Salvateur') return `<div class="form-grid">${pick('Protéger', alive)}${button('Protéger', 'pick')}</div>`;
+	if (copy === 'Dormeur') {
+		if (game.actions.Dormeur?.target) return nothing('Le Dormeur a déjà rendu quelqu’un muet cette nuit.');
+		return `<div class="form-grid">${pick('Rendre silencieux', alive)}${button('Confirmer', 'pick')}</div>`;
+	}
+	if (copy === 'Loup-garou blanc') {
+		const wolves = alive.filter(name => WOLF_CAMP.includes(game.assignments[name]));
+		if (!wolves.length) return nothing('Il n’y a aucun loup à éliminer.');
+		return `<div class="form-grid">${pick('Loup à éliminer', wolves, 'Ne tuer personne')}${button('Valider', 'pick')}</div>`;
+	}
+	if (copy === 'Pyromane') {
+		if (game.actions.Pyromane?.ignite) return nothing('Le Pyromane a déjà tout enflammé cette nuit.');
+		return `<div class="form-grid">${pick('Personne à marquer', alive.filter(name => name !== me), 'Ne pas en marquer')}<label>Enflammer les marqués<select id="usurp-ignite"><option value="">Ne pas enflammer</option><option value="ignite">Enflammer</option></select></label>${button('Confirmer', 'pick')}</div>`;
+	}
+	return nothing('Ce pouvoir ne peut pas être utilisé.');
+}
+function usurperEchoAction(decision) {
+	const game = data.game;
+	if (blockedByPause()) return;
+	const stage = currentStages()[game.stage];
+	if (!stage?.echo || !canSubmitRoleAction(stage.role)) return toast('Seul l’Usurpateur peut utiliser ce pouvoir.');
+	const copy = stage.copy;
+	const chosen = decision === 'pick' ? document.getElementById('usurp-target')?.value || null : null;
+	const victim = game.actions.Loups?.saved ? null : game.actions.Loups?.target;
+	let action;
+	if (copy === INFECT_ROLE) {
+		action = { target: victim || null, infect: decision === 'infect' && Boolean(victim) && !game.infectionUsed && !game.actions[INFECT_ROLE]?.infect };
+	} else if (copy === 'Sorcière') {
+		if (decision === 'save') {
+			if (!game.potions.save || !victim) return;
+			game.potions.save = false; game.actions.Loups.saved = true;
+			recordAudit(`Usurpateur (Sorcière) : utilise la potion de vie sur ${victim}.`);
+			save(); render(); return toast('La victime est sauvée.');
+		}
+		action = { target: game.potions.kill && !game.actions.Sorcière?.target ? chosen : null };
+	} else if (copy === 'Dormeur') {
+		action = { target: game.actions.Dormeur?.target ? null : chosen };
+		if (action.target) game.silenced = action.target;
+	} else if (copy === 'Pyromane') {
+		const doused = new Set(game.doused || []);
+		if (chosen && !game.actions.Pyromane?.ignite) doused.add(chosen);
+		const ignite = !game.actions.Pyromane?.ignite && document.getElementById('usurp-ignite')?.value === 'ignite';
+		action = { target: chosen, ignite, targets: ignite ? [...doused] : [] };
+		game.doused = ignite ? [] : [...doused];
+	} else if (copy === 'Grand méchant loup') {
+		action = { target: game.actions['Grand méchant loup']?.target ? null : chosen };
+	} else {
+		action = { target: chosen };
+	}
+	game.actions[stage.role] = action;
+	recordAudit(`Usurpateur (${copy}) : ${action.target || action.infect || action.ignite ? describeNightAction(copy, action) : 'n’utilise pas le pouvoir.'}`);
+	game.stage++;
+	save(); render();
+}
 function playerUsedNightPower(game, player) {
 	const role = game.assignments[player];
 	const actionKey = {
@@ -1085,19 +1215,23 @@ function finishNight() {
 	if (!isGM() && !realAdmin() || blockedByPause()) return;
 	const game = data.game;
 	const killed = new Set();
+	const usurp = game.actions.Usurpateur;
+	const stolen = role => game.actions[USURP_PREFIX + role];
 	const wolfAction = game.actions.Loups || game.actions['Loup-garou'];
 	const witchAction = game.actions.Sorcière;
+	const protectedTargets = new Set([game.actions.Salvateur?.target, stolen('Salvateur')?.target].filter(Boolean));
 	const protectedTarget = game.actions.Salvateur?.target;
 	const wolfTarget = wolfAction?.target;
 	const infectAction = game.actions[INFECT_ROLE];
-	const infectChosen = infectAction ? infectAction.infect && infectAction.target === wolfTarget : wolfAction?.infect;
+	const infectChosen = (infectAction ? infectAction.infect && infectAction.target === wolfTarget : wolfAction?.infect) || Boolean(stolen(INFECT_ROLE)?.infect && stolen(INFECT_ROLE).target === wolfTarget);
 	const extraTarget = game.actions['Grand méchant loup'] ? game.actions['Grand méchant loup'].target : wolfAction?.extraTarget;
-	const infected = Boolean(infectChosen && wolfTarget && !game.infectionUsed && !wolfAction.saved && wolfTarget !== protectedTarget);
+	const infected = Boolean(infectChosen && wolfTarget && !game.infectionUsed && !wolfAction.saved && !protectedTargets.has(wolfTarget));
 	const addWolfVictim = target => {
+		if (usurperCopy(game, target) === 'Ancien') return; // l'Usurpateur qui a copié l'Ancien résiste cette nuit
 		if (game.assignments[target] === 'Ancien' && !game.ancientSaved) game.ancientSaved = true;
 		else killed.add(target);
 	};
-	if (wolfTarget && !wolfAction.saved && wolfTarget !== protectedTarget && !infected) {
+	if (wolfTarget && !wolfAction.saved && !protectedTargets.has(wolfTarget) && !infected) {
 		addWolfVictim(wolfTarget);
 	}
 	if (infected) {
@@ -1105,19 +1239,25 @@ function finishNight() {
 		game.history.unshift('Une victime des loups a été infectée et rejoint la meute.');
 	}
 	if (extraTarget && extraTarget !== wolfTarget && game.players.some(name => isAlive(name) && game.assignments[name] === 'Grand méchant loup')) addWolfVictim(extraTarget);
+	const stolenExtra = stolen('Grand méchant loup')?.target;
+	if (stolenExtra && stolenExtra !== wolfTarget) addWolfVictim(stolenExtra);
 	const whiteWolfTarget = game.actions['Loup-garou blanc']?.target;
 	if (whiteWolfTarget) addWolfVictim(whiteWolfTarget);
+	if (stolen('Loup-garou blanc')?.target) addWolfVictim(stolen('Loup-garou blanc').target);
 	if (witchAction?.target && game.potions.kill) { killed.add(witchAction.target); game.potions.kill = false; }
-	const pyromancer = game.actions.Pyromane;
-	if (pyromancer?.ignite) pyromancer.targets.forEach(name => killed.add(name));
+	if (stolen('Sorcière')?.target && game.potions.kill) { killed.add(stolen('Sorcière').target); game.potions.kill = false; }
+	for (const pyromancer of [game.actions.Pyromane, stolen('Pyromane')]) if (pyromancer?.ignite) (pyromancer.targets || []).forEach(name => killed.add(name));
 	if (game.actions.Doduick && !game.actions.Doduick.survives) killed.add(game.actions.Doduick.player);
-	if (protectedTarget) killed.delete(protectedTarget);
+	protectedTargets.forEach(name => killed.delete(name));
 	game.protectedLastRound = protectedTarget || null;
 	const deaths = [...killed].filter(name => !game.dead.includes(name));
 	game.dead = [...new Set([...game.dead, ...deaths])];
 	game.history.unshift(deaths.length ? `À l’aube, ${deaths.join(' et ')} ${deaths.length > 1 ? 'sont retrouvés morts' : 'est retrouvé(e) mort(e)'}.` : 'À l’aube, le village découvre que personne n’est mort cette nuit.');
+	if (usurp?.target && USURP_REVEAL_ROLES.includes(usurp.copiedRole)) {
+		game.history.unshift(`L’Usurpateur a volé le pouvoir de ${usurp.target} : tout le village apprend que ${usurp.target} est ${usurp.copiedRole}.`);
+	}
 	deaths.forEach(name => applyRoleDeathEffects(game, name));
-	game.pendingHunter = deaths.find(name => game.assignments[name] === 'Chasseur') || game.pendingHunter || null;
+	game.pendingHunter = deaths.find(name => isHunter(game, name)) || game.pendingHunter || null;
 	resumeAfterDeath();
 }
 function applyRoleDeathEffects(game, name) {
@@ -1133,7 +1273,7 @@ function applyRoleDeathEffects(game, name) {
 		heartbroken.forEach(player => {
 			game.dead.push(player);
 			game.history.unshift(`${player} meurt de chagrin après la mort de ${name}.`);
-			if (game.assignments[player] === 'Chasseur' && !game.pendingHunter) game.pendingHunter = player;
+			if (isHunter(game, player) && !game.pendingHunter) game.pendingHunter = player;
 			applyRoleDeathEffects(game, player);
 		});
 	}
@@ -1182,7 +1322,7 @@ function villageEliminates(victim, message) {
 		game.history.unshift(`${victim}, l’Ange, remporte la partie après son élimination au premier vote.`);
 		save(); render(); return;
 	}
-	if (game.assignments[victim] === 'Chasseur') game.pendingHunter = victim;
+	if (isHunter(game, victim)) game.pendingHunter = victim;
 	resumeAfterDeath();
 }
 function endDayVote() {
@@ -1196,7 +1336,7 @@ function hunterShot(target) {
 	data.game.pendingHunter = null;
 	if (target && isAlive(target)) {
 		data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
-		if (data.game.assignments[target] === 'Chasseur' && !data.game.pendingHunter) data.game.pendingHunter = target;
+		if (isHunter(data.game, target) && !data.game.pendingHunter) data.game.pendingHunter = target;
 	}
 	resumeAfterDeath();
 }
@@ -1381,7 +1521,7 @@ function renderGame() {
 	const voyantResult = ownRole === 'Voyante' ? game.actions.Voyante : ownRole === WOLF_SEER && game.actions[WOLF_SEER]?.target ? game.actions[WOLF_SEER] : null;
 	const voyeurResult = ownRole === 'Voyeur' ? game.actions.Voyeur : null;
 	const usurpation = ownRole === 'Usurpateur' ? game.actions.Usurpateur : null;
-	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. Le MJ applique ses effets.</p>` : ''}</div>` : '';
+	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}</div>` : '';
 	const silenceNote = game.silenced && (canManage() || game.silenced === data.currentUser) ? `<p class="notice">${game.silenced === data.currentUser ? 'Le Dormeur t’a empêché de parler' : `${esc(game.silenced)} ne peut pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
 	let body = '';
@@ -1487,6 +1627,7 @@ function sandboxActor() {
 	const stage = currentStages()[game.stage];
 	if (!stage) return { name: sandbox.gm, label: 'Le MJ annonce le matin' };
 	if (stage.gmOnly) return { name: sandbox.gm, label: `${stage.role} (géré par le MJ)` };
+	if (stage.echo) { const thief = game.actions.Usurpateur?.player; return { name: thief && isAlive(thief) ? thief : sandbox.gm, label: `${stage.label} : ${thief || 'absent'}` }; }
 	const roles = stage.roles || [stage.role];
 	const name = game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
 	return { name: name || sandbox.gm, label: name ? `${stage.role} : ${name}` : `${stage.role} : personne en vie, le MJ peut passer` };
@@ -1959,7 +2100,7 @@ function adminPlayerEvent(name = document.getElementById('admin-event-player')?.
 			current.dead.push(name);
 			current.history.unshift(`${name} est éliminé(e). Son rôle était ${current.assignments[name] || 'inconnu'}.`);
 			applyRoleDeathEffects(current, name);
-			if (current.assignments[name] === 'Chasseur' && !current.pendingHunter) current.pendingHunter = name;
+			if (isHunter(current, name) && !current.pendingHunter) current.pendingHunter = name;
 		},
 		'kill-quiet': current => {
 			if (!isAlive(name)) return false;
