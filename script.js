@@ -87,7 +87,16 @@ let fb = null;
 let uid = '';
 let booting = true;
 let bootError = '';
-let pendingName = '';
+let pendingClaim = null; // compte en cours de création : { kind: 'register' | 'reset', name, code?, email }
+let authFlash = ''; // message à afficher sur l'écran de connexion (ex. code de réinitialisation refusé)
+let bannedUids = {};
+let announcement = null;
+let resetsByName = {};
+let adminUndo = [];
+const adminState = { open: false, tab: 'game', lastCode: null };
+const ADMIN_UNDO_LIMIT = 60;
+const RESET_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const RESET_DURATION = 24 * 60 * 60 * 1000;
 let usersByUid = {};
 let presenceUids = [];
 let listeners = [];
@@ -226,6 +235,33 @@ function listen(path, callback) {
 	}));
 }
 function stopListening() { listeners.forEach(stop => stop()); listeners = []; }
+// Écoute un chemin facultatif : si les règles Firebase ne l'autorisent pas (règles pas encore publiées), on l'ignore.
+function listenSoft(path, callback) {
+	listeners.push(fb.onValue(dbRef(path), snapshot => callback(snapshot.val()), () => callback(null)));
+}
+async function readSoft(path) {
+	try { return (await fb.get(dbRef(path))).val(); } catch (_) { return null; }
+}
+function isAdminName(name) { return String(name || '').toLowerCase() === ADMIN_USERNAME.toLowerCase(); }
+// Crée le profil d'un compte qui vient d'être créé (inscription ou réinitialisation de mot de passe), en une seule écriture.
+async function claimProfile(account, claim) {
+	const lower = claim.name.toLowerCase();
+	let name = claim.name;
+	const updates = { [`usernames/${lower}`]: account.uid };
+	if (account.email !== usernameEmail(claim.name)) updates[`aliases/${lower}`] = account.email;
+	if (claim.kind === 'reset') {
+		const oldUid = await readSoft(`usernames/${lower}`);
+		if (oldUid && oldUid !== account.uid) {
+			const oldName = await readSoft(`users/${oldUid}/name`);
+			if (oldName) { name = oldName; updates[`users/${oldUid}`] = null; }
+		}
+		updates[`resetClaims/${lower}`] = { code: claim.code, uid: account.uid };
+		updates[`resets/${lower}`] = null;
+	}
+	updates[`users/${account.uid}`] = { name };
+	await fb.update(fb.ref(fb.db), updates);
+	return name;
+}
 async function openSession(account) {
 	if (uid === account.uid) return;
 	stopListening();
@@ -233,24 +269,39 @@ async function openSession(account) {
 	booting = true; bootError = ''; gameLoaded = false; render();
 	try {
 		let name = (await fb.get(dbRef(`users/${uid}/name`))).val();
-		if (!name && pendingName && usernameEmail(pendingName) === account.email) {
-			try { await fb.set(dbRef(`usernames/${pendingName.toLowerCase()}`), uid); }
-			catch (_) { throw new Error('Cet identifiant est déjà pris.'); }
-			name = pendingName;
-			await fb.set(dbRef(`users/${uid}`), { name });
+		const claim = pendingClaim;
+		if (!name && claim && claim.email === account.email) {
+			try { name = await claimProfile(account, claim); }
+			catch (_) {
+				pendingClaim = null;
+				authFlash = claim.kind === 'reset' ? 'Code invalide ou expiré. Demande un nouveau code à l’administrateur.' : 'Cet identifiant est déjà pris.';
+				uid = '';
+				await fb.deleteUser(account).catch(() => fb.signOut(fb.auth));
+				return;
+			}
+			if (claim.kind === 'reset') toast('Mot de passe réinitialisé. Bienvenue !');
 		}
-		if (!name) throw new Error('Profil introuvable pour ce compte.');
-		fb.set(dbRef(`usernames/${name.toLowerCase()}`), uid).catch(() => {});
+		if (!name) throw new Error('Profil introuvable pour ce compte. Il a peut-être été supprimé par l’administrateur.');
 		data.currentUser = name;
 		usersByUid[uid] = { name };
 	} catch (error) {
 		bootError = authMessage(error);
 		return render();
 	}
-	pendingName = '';
-	listen('users', value => { usersByUid = value || {}; refreshPeople(); });
+	pendingClaim = null;
+	listen('users', value => {
+		usersByUid = value || {};
+		const mine = usersByUid[uid]?.name;
+		if (!mine) { bootError = 'Ce compte a été supprimé par l’administrateur.'; booting = true; return render(); }
+		if (sandbox && sandbox.admin !== mine) { if (data.currentUser === sandbox.admin) data.currentUser = mine; sandbox.admin = mine; }
+		else if (!sandbox && mine !== data.currentUser) { data.currentUser = mine; toast(`Ton identifiant est maintenant ${mine}.`); }
+		refreshPeople();
+	});
 	listen('presence', value => { presenceUids = Object.keys(value || {}); refreshPeople(); });
 	listen('game', value => receiveGame(value));
+	listenSoft('banned', value => { bannedUids = isObj(value) ? value : {}; if (gameLoaded) renderRemote(); });
+	listenSoft('announcement', value => { announcement = isObj(value) && typeof value.text === 'string' ? { text: cleanText(value.text), at: Number(value.at) || 0 } : null; if (gameLoaded) renderRemote(); });
+	if (isAdminName(data.currentUser)) listenSoft('resets', value => { resetsByName = isObj(value) ? value : {}; if (gameLoaded) renderAdminDialog(); });
 	markPresence();
 }
 function closeSession() {
@@ -258,6 +309,8 @@ function closeSession() {
 	uid = '';
 	data = { users: [], currentUser: null, game: null, online: [] };
 	usersByUid = {}; presenceUids = []; base = null; pending = []; deferredGame = undefined;
+	bannedUids = {}; announcement = null; resetsByName = {}; adminUndo = []; adminState.open = false; adminState.lastCode = null;
+	document.getElementById('admin-dialog')?.close();
 	booting = false; bootError = ''; gameLoaded = false;
 	render();
 }
@@ -372,6 +425,11 @@ function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ 
 function jsArg(value) { return esc(JSON.stringify(String(value ?? ''))); }
 function user() { return data.users.find(item => item.username === data.currentUser) || null; }
 function isAdmin() { return !sandbox && Boolean(user()?.admin); }
+// Vrai administrateur, même pendant le mode test (où isAdmin() est faux pour jouer comme les autres).
+function realAdmin() { return Boolean(uid) && isAdminName(sandbox ? sandbox.admin : data.currentUser); }
+function isBanned() { return Boolean(uid && bannedUids[uid]) && !realAdmin(); }
+// Partie mise en pause par l'admin : seuls les admins peuvent encore agir.
+function blockedByPause() { if (!data.game?.paused || realAdmin()) return false; toast('La partie est en pause.'); return true; }
 function isGM() { return data.game?.gameMaster === data.currentUser; }
 function canManage() { return isAdmin() || isGM(); }
 function isAlive(name) { return !data.game?.dead.includes(name); }
@@ -484,17 +542,41 @@ function toast(message) {
 	const el = document.getElementById('toast'); el.textContent = message; el.classList.add('show');
 	clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 2400);
 }
-async function authenticate(action, form, username, password) {
+const USERNAME_PATTERN = /^[\p{L}\p{N}_-]{3,18}$/u;
+function randomEmail() {
+	const bytes = crypto.getRandomValues(new Uint8Array(8));
+	return `r.${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}@${EMAIL_DOMAIN}`;
+}
+// Adresse de connexion d'un identifiant : celle par défaut, ou celle notée après un renommage / une réinitialisation.
+async function loginEmail(username) {
+	const alias = await readSoft(`aliases/${username.toLowerCase()}`);
+	return typeof alias === 'string' && alias ? alias : usernameEmail(username);
+}
+async function authenticate(action, form, username, password, code = '') {
 	const button = form.querySelector('button[type="submit"]');
 	if (!fb) return setError(bootError || 'Connexion au serveur en cours, réessaie dans un instant.');
 	button.disabled = true;
-	setError('');
-	pendingName = username;
+	setError(''); authFlash = '';
 	try {
-		if (action === 'register') await fb.createUserWithEmailAndPassword(fb.auth, usernameEmail(username), password);
-		else await fb.signInWithEmailAndPassword(fb.auth, usernameEmail(username), password);
+		if (action === 'login') {
+			if (!USERNAME_PATTERN.test(username)) throw { code: 'invalid-credential' };
+			await fb.signInWithEmailAndPassword(fb.auth, await loginEmail(username), password);
+		} else if (action === 'register') {
+			if (await readSoft(`usernames/${username.toLowerCase()}`)) throw { code: 'email-already-in-use' };
+			pendingClaim = { kind: 'register', name: username, email: usernameEmail(username) };
+			try { await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password); }
+			catch (error) {
+				// L'adresse par défaut peut être occupée par un compte renommé : on en prend une autre.
+				if (!String(error?.code).includes('email-already-in-use')) throw error;
+				pendingClaim.email = randomEmail();
+				await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password);
+			}
+		} else {
+			pendingClaim = { kind: 'reset', name: username, code, email: randomEmail() };
+			await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password);
+		}
 	} catch (error) {
-		pendingName = '';
+		pendingClaim = null;
 		setError(authMessage(error));
 		button.disabled = false;
 	}
@@ -509,9 +591,20 @@ function register(event) {
 	const form = new FormData(event.currentTarget);
 	const username = String(form.get('username')).trim();
 	const password = String(form.get('password'));
-	if (!/^[\p{L}\p{N}_-]{3,18}$/u.test(username)) return setError('Choisis un identifiant de 3 à 18 caractères (lettres, chiffres, _ ou -).');
+	if (!USERNAME_PATTERN.test(username)) return setError('Choisis un identifiant de 3 à 18 caractères (lettres, chiffres, _ ou -).');
 	if (password.length < 6) return setError('Le mot de passe doit contenir au moins 6 caractères.');
 	authenticate('register', event.currentTarget, username, password);
+}
+function redeemReset(event) {
+	event.preventDefault();
+	const form = new FormData(event.currentTarget);
+	const username = String(form.get('username')).trim();
+	const code = String(form.get('code')).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+	const password = String(form.get('password'));
+	if (!USERNAME_PATTERN.test(username)) return setError('Identifiant invalide.');
+	if (code.length !== 8) return setError('Le code donné par l’administrateur contient 8 caractères.');
+	if (password.length < 6) return setError('Le mot de passe doit contenir au moins 6 caractères.');
+	authenticate('reset', event.currentTarget, username, password, code);
 }
 function leaveActiveGame(name) {
 	const game = data.game;
@@ -707,6 +800,7 @@ function candidateButtons(kind) {
 }
 function castVote(kind, name) {
 	const game = data.game;
+	if (blockedByPause()) return;
 	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !isAlive(name)) return toast('Tu ne peux pas voter pour ce joueur.');
 	if (kind === 'mayor' && game.phase !== 'election' || kind === 'day' && game.phase !== 'vote') return;
 	game.votes[data.currentUser] = name;
@@ -719,7 +813,7 @@ function voteTally() {
 	return Object.entries(counts).sort((a, b) => b[1] - a[1]);
 }
 function resolveElection() {
-	if (!canManage()) return;
+	if (!canManage() || blockedByPause()) return;
 	const tally = voteTally();
 	if (!tally.length) return toast('Aucun vote enregistré.');
 	data.game.mayor = tally[0][0]; data.game.phase = 'day'; data.game.stage = 0; data.game.votes = {};
@@ -820,6 +914,7 @@ function stagePanel() {
 }
 function nightAction(role, decision = null) {
 	const game = data.game;
+	if (blockedByPause()) return;
 	if (!canSubmitRoleAction(role)) return toast('Seule la personne qui possède ce rôle peut choisir cette action.');
 	if (role === 'Cupidon') {
 		const one = document.getElementById('lover-one').value; const two = document.getElementById('lover-two').value;
@@ -940,7 +1035,7 @@ function playerUsedNightPower(game, player) {
 }
 function usePotion(type) {
 	const game = data.game;
-	if (game.assignments[data.currentUser] !== 'Sorcière' || !game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !game.potions[type]) return;
+	if (blockedByPause() || game.assignments[data.currentUser] !== 'Sorcière' || !game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !game.potions[type]) return;
 	if (type === 'save') {
 		const victim = game.actions.Loups?.target;
 		if (!victim) return;
@@ -948,14 +1043,14 @@ function usePotion(type) {
 	}
 }
 function advanceStage() {
-	if (!canManage()) return;
+	if (!canManage() || blockedByPause()) return;
 	const stage = currentStages()[data.game.stage];
 	if (stage?.role === 'Doduick' && !nightActionSubmitted(data.game, 'Doduick')) return toast('Le MJ doit confirmer si Doduick survit avant de poursuivre.');
 	recordAudit(`Passe le tour de ${stage?.role || 'rôle'}.`);
 	data.game.stage++; save(); render();
 }
 function finishNight() {
-	if (!isGM()) return;
+	if (!isGM() && !realAdmin() || blockedByPause()) return;
 	const game = data.game;
 	const killed = new Set();
 	const wolfAction = game.actions.Loups || game.actions['Loup-garou'];
@@ -1013,11 +1108,11 @@ function applyRoleDeathEffects(game, name) {
 	}
 }
 function openVote() {
-	if (!canManage()) return;
+	if (!canManage() || blockedByPause()) return;
 	data.game.phase = 'vote'; data.game.votes = {}; data.game.history.unshift('Le vote du village est ouvert.'); save(); render();
 }
 function resolveDayVote() {
-	if (!canManage()) return;
+	if (!canManage() || blockedByPause()) return;
 	const tally = voteTally();
 	if (!tally.length) return toast('Aucun vote enregistré.');
 	const tied = tally.length > 1 && tally[0][1] === tally[1][1];
@@ -1039,7 +1134,7 @@ function resolveDayVote() {
 	data.game.phase = 'night'; data.game.round++; data.game.stage = 0; data.game.votes = {}; data.game.actions = {}; data.game.silenced = null; data.game.nightStages = getNightStages(data.game).map(stage => stage.role); save(); render();
 }
 function hunterShot(target) {
-	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage())) return;
+	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage()) || blockedByPause()) return;
 	data.game.pendingHunter = null;
 	if (target && isAlive(target)) {
 		data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
@@ -1108,22 +1203,34 @@ function showGameHistory() {
 function topbar() {
 	const area = document.getElementById('top-actions');
 	const theme = themeLabel(document.documentElement.dataset.theme);
-	area.innerHTML = `<button id="theme-toggle" class="btn btn-quiet btn-small theme-toggle" onclick="toggleTheme()" aria-label="${document.documentElement.dataset.theme === 'dark' ? 'Activer le thème clair' : 'Activer le thème sombre'}">${theme}</button>${uid && connectionLost && !booting ? '<span class="identity sync-off" title="Nouvelle tentative automatique">Connexion perdue…</span>' : ''}${user() ? `<span class="identity">${isAdmin() ? 'Administrateur · ' : ''}${esc(data.currentUser)}</span><button class="btn btn-quiet btn-small" onclick="logout()">Déconnexion</button>` : ''}`;
+	area.innerHTML = `<button id="theme-toggle" class="btn btn-quiet btn-small theme-toggle" onclick="toggleTheme()" aria-label="${document.documentElement.dataset.theme === 'dark' ? 'Activer le thème clair' : 'Activer le thème sombre'}">${theme}</button>${uid && connectionLost && !booting ? '<span class="identity sync-off" title="Nouvelle tentative automatique">Connexion perdue…</span>' : ''}${user() && realAdmin() && !booting ? `<button class="btn btn-small admin-toggle" onclick="openAdmin()" aria-haspopup="dialog">Admin</button>` : ''}${user() ? `<span class="identity">${isAdmin() ? 'Administrateur · ' : ''}${esc(data.currentUser)}</span><button class="btn btn-quiet btn-small" onclick="logout()">Déconnexion</button>` : ''}`;
 }
 function renderBoot() {
 	const actions = bootError ? `<div class="top-actions"><button class="btn btn-primary" onclick="location.reload()">Recharger</button>${uid ? '<button class="btn btn-quiet" onclick="fb.signOut(fb.auth)">Revenir à l’écran de connexion</button>' : ''}</div>` : '';
 	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel"><div class="eyebrow">Connexion</div><h2>${bootError ? 'Problème de connexion' : 'Retour au village…'}</h2><p class="muted">${bootError ? esc(bootError) : 'Récupération de la partie en cours.'}</p>${actions}</section></div>`;
 }
 function renderAuth() {
-	document.getElementById('app').innerHTML = `
-		<div class="layout layout-single auth-layout"><section class="panel">
-			<div class="auth-tabs"><button class="auth-tab ${authMode === 'login' ? 'active' : ''}" onclick="authMode='login';render()">Connexion</button><button class="auth-tab ${authMode === 'register' ? 'active' : ''}" onclick="authMode='register';render()">Créer un compte</button></div>
-			<form class="form-grid" onsubmit="${authMode === 'login' ? 'login' : 'register'}(event)">
+	const tabs = `<div class="auth-tabs"><button class="auth-tab ${authMode === 'login' ? 'active' : ''}" onclick="authMode='login';render()">Connexion</button><button class="auth-tab ${authMode === 'register' ? 'active' : ''}" onclick="authMode='register';render()">Créer un compte</button></div>`;
+	const flash = esc(authFlash);
+	let form;
+	if (authMode === 'reset') {
+		form = `<div class="eyebrow">Mot de passe oublié</div><h2>Nouveau mot de passe</h2>
+			<p class="muted">Demande un code à l’administrateur, puis entre-le ici avec ton identifiant pour choisir un nouveau mot de passe.</p>
+			<form class="form-grid" onsubmit="redeemReset(event)">
+				<div><label for="username">Identifiant</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="18"></div>
+				<div><label for="reset-code">Code donné par l’administrateur</label><input id="reset-code" name="code" autocomplete="one-time-code" required minlength="8" maxlength="12" autocapitalize="characters" spellcheck="false"></div>
+				<div><label for="password">Nouveau mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="6"></div>
+				<p class="error" id="form-error">${flash}</p><button class="btn btn-primary full" type="submit">Changer mon mot de passe</button>
+			</form>
+			<button class="link-button" onclick="authMode='login';authFlash='';render()">Retour à la connexion</button>`;
+	} else {
+		form = `${tabs}<form class="form-grid" onsubmit="${authMode === 'login' ? 'login' : 'register'}(event)">
 				<div><label for="username">Identifiant</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="18"></div>
 				<div><label for="password">Mot de passe</label><input id="password" name="password" type="password" autocomplete="${authMode === 'login' ? 'current-password' : 'new-password'}" required minlength="6"></div>
-				<p class="error" id="form-error"></p><button class="btn btn-primary full" type="submit">${authMode === 'login' ? 'Entrer dans le village' : 'Créer mon compte'}</button>
-			</form>
-		</section></div>`;
+				<p class="error" id="form-error">${flash}</p><button class="btn btn-primary full" type="submit">${authMode === 'login' ? 'Entrer dans le village' : 'Créer mon compte'}</button>
+			</form>${authMode === 'login' ? '<button class="link-button" onclick="authMode=\'reset\';authFlash=\'\';render()">Mot de passe oublié ?</button>' : ''}`;
+	}
+	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel">${form}</section></div>`;
 }
 function renderLobby() {
 	const game = data.game;
@@ -1158,7 +1265,7 @@ function renderLobby() {
 	const presencePanel = isAdmin() ? `${sandbox ? '' : sandboxEntry()}<div class="eyebrow">Présence en direct</div><h3>Connectés au site</h3><p class="muted">${connected.length} en ligne</p><div class="presence-list">${connectedRows}</div>` : '';
 	const helpPanel = `${presencePanel ? '<div class="divider"></div>' : ''}<div class="eyebrow">Rôles</div>${renderRoleCategories(role => `<div class="feed-item"><strong>${esc(role)}</strong><br>${esc(ROLE_INFO[role])}</div>`, 'role-help')}`;
 	const rolesAside = `${presencePanel || helpPanel ? `<aside class="panel">${presencePanel}${helpPanel}</aside>` : ''}`;
-	document.getElementById('app').innerHTML = `${sandboxPanel()}${intro}<div class="layout ${isAdmin() ? '' : 'layout-single'}">${content}${rolesAside}</div>`;
+	document.getElementById('app').innerHTML = `${announcementBanner()}${sandboxPanel()}${intro}<div class="layout ${isAdmin() ? '' : 'layout-single'}">${content}${rolesAside}</div>`;
 }
 function renderGame() {
 	const game = data.game;
@@ -1189,7 +1296,7 @@ function renderGame() {
 		body = `<p class="muted">${esc(game.history[0])}</p><div class="feed">${game.players.map(name => `<div class="feed-item ${isAlive(name) ? '' : 'dead'}">${esc(name)}${isGM() ? ` · ${esc(game.assignments[name])}` : ''} ${isAlive(name) ? '· vivant(e)' : '· éliminé(e)'}${game.lovers.length > 1 && lovers.has(name) ? ` ${relationshipLabel}` : ''}</div>`).join('')}</div>${canManage() ? '<button class="btn btn-primary full" style="margin-top:14px" onclick="restartGame()">Relancer la partie</button>' : ''}`;
 	}
 	const living = game.players.filter(isAlive);
-	return `<section class="panel"><div class="phase-banner"><div class="eyebrow">${game.phase === 'night' ? `Nuit ${game.round}` : game.round ? `Jour ${game.round}` : 'Début de partie'}</div><h2>${esc(phaseLabels[game.phase] || 'Partie')}</h2><p class="muted">${living.length} en vie · ${game.players.length - living.length} morts</p></div>${roleCard}${silenceNote}${body}<div class="divider"></div><h3>Journal du village</h3><div class="feed">${villageHistory(game).slice(0, 5).map(line => `<div class="feed-item">${esc(line)}</div>`).join('')}</div>${canManage() ? '<button class="btn btn-small" style="margin-top:12px" onclick="showGameHistory()">Historique complet</button>' : ''}</section>`;
+	return `<section class="panel"><div class="phase-banner"><div class="eyebrow">${game.phase === 'night' ? `Nuit ${game.round}` : game.round ? `Jour ${game.round}` : 'Début de partie'}</div><h2>${esc(phaseLabels[game.phase] || 'Partie')}</h2><p class="muted">${living.length} en vie · ${game.players.length - living.length} morts</p></div>${game.paused ? '<p class="notice pause-notice">Partie en pause : l’administrateur a suspendu le jeu. Patiente un instant.</p>' : ''}${roleCard}${silenceNote}${body}<div class="divider"></div><h3>Journal du village</h3><div class="feed">${villageHistory(game).slice(0, 5).map(line => `<div class="feed-item">${esc(line)}</div>`).join('')}</div>${canManage() ? '<button class="btn btn-small" style="margin-top:12px" onclick="showGameHistory()">Historique complet</button>' : ''}</section>`;
 }
 // ===================== MODE TEST (ADMIN) =====================
 // Partie fictive avec de faux joueurs, uniquement sur cet appareil. L'admin est le MJ et peut
@@ -1218,6 +1325,7 @@ function startSandbox(event) {
 	const players = adminPlays ? [admin, ...fakes.slice(0, count - 1)] : fakes.slice(0, count);
 	const gm = adminPlays ? fakes[count - 1] : admin;
 	const newcomers = adminPlays ? [...players.slice(1), gm] : players;
+	adminUndo = [];
 	sandbox = { admin, gm, adminPlays, realGame: clone(data.game), realUsers: data.users, realOnline: data.online, latestRaw: undefined, undo: [], last: null, toolsOpen: false };
 	data.users = [...data.users, ...newcomers.map(username => ({ username, admin: false }))];
 	data.online = [admin, ...newcomers];
@@ -1234,6 +1342,7 @@ function exitSandbox() {
 	if (!sandbox) return;
 	const previous = sandbox;
 	sandbox = null;
+	adminUndo = [];
 	data.currentUser = previous.admin; data.users = previous.realUsers; data.online = previous.realOnline; data.game = previous.realGame;
 	if (previous.latestRaw !== undefined) receiveGame(previous.latestRaw);
 	render(); toast('Mode test terminé : retour à la vraie partie.');
@@ -1401,13 +1510,471 @@ function sandboxPanel() {
 		${!tools ? '' : game?.status === 'lobby' ? `<div class="debug-lobby">${tools}</div>` : `<details class="accordion" ${sandbox.toolsOpen ? 'open' : ''} ontoggle="sandbox.toolsOpen = this.open"><summary>Outils du MJ de test</summary><div class="accordion-body">${tools}</div></details>`}
 	</section>`;
 }
+// ===================== MENU ADMINISTRATEUR =====================
+// Ouvert depuis le bouton « Admin » de la barre du haut. Trois onglets :
+// - Partie : passer n'importe quel tour, sauter de phase, déclencher des événements, modifier les joueurs.
+// - Comptes : renommer, réinitialiser un mot de passe (code à usage unique), bannir, supprimer.
+// - Annonce : message affiché en haut de l'écran de tout le monde.
+function adminCheck() {
+	if (realAdmin() && fb) return true;
+	toast('Réservé à l’administrateur.');
+	return false;
+}
+async function adminWrite(updates, success) {
+	try {
+		await fb.update(fb.ref(fb.db), updates);
+		if (success) toast(success);
+		return true;
+	} catch (error) {
+		toast(/permission/i.test(String(error?.message || error?.code)) ? 'Refusé par Firebase : publie les nouvelles règles (database.rules.json).' : `Échec : ${authMessage(error)}`);
+		return false;
+	}
+}
+// Partie réellement partagée (en mode test, data.game est la partie fictive).
+function liveGame() {
+	if (!sandbox) return data.game;
+	return sandbox.latestRaw !== undefined ? parseGame(sandbox.latestRaw) : sandbox.realGame;
+}
+function accountInGame(name) {
+	const game = liveGame();
+	return Boolean(game && (game.players?.includes(name) || game.gameMaster === name));
+}
+function adminAccounts() {
+	return Object.entries(usersByUid).filter(([, item]) => typeof item?.name === 'string')
+		.map(([id, item]) => ({ id, name: item.name, online: presenceUids.includes(id), banned: Boolean(bannedUids[id]), admin: isAdminName(item.name), inGame: accountInGame(item.name) }))
+		.sort((left, right) => left.name.localeCompare(right.name, 'fr'));
+}
+async function adminRename(id) {
+	const account = usersByUid[id];
+	if (!adminCheck() || !account) return;
+	const oldName = account.name;
+	if (isAdminName(oldName)) return toast('Le compte administrateur garde son nom (il est fixé par ADMIN_USERNAME).');
+	if (accountInGame(oldName)) return toast(`${oldName} est dans la partie en cours : retire-le de la partie ou attends qu’elle soit fermée.`);
+	const next = (prompt(`Nouvel identifiant pour ${oldName} :`, oldName) || '').trim();
+	if (!next || next === oldName) return;
+	if (!USERNAME_PATTERN.test(next)) return toast('Identifiant invalide : 3 à 18 caractères (lettres, chiffres, _ ou -).');
+	if (isAdminName(next)) return toast('Ce nom est réservé à l’administrateur.');
+	const oldLower = oldName.toLowerCase();
+	const newLower = next.toLowerCase();
+	if (newLower !== oldLower && await readSoft(`usernames/${newLower}`)) return toast('Cet identifiant est déjà pris.');
+	// Le compte garde son adresse de connexion : on la note sous le nouveau nom.
+	const email = await loginEmail(oldName);
+	const updates = {};
+	if (newLower !== oldLower) { updates[`usernames/${oldLower}`] = null; updates[`aliases/${oldLower}`] = null; updates[`resets/${oldLower}`] = null; }
+	updates[`users/${id}/name`] = next;
+	updates[`usernames/${newLower}`] = id;
+	updates[`aliases/${newLower}`] = email === usernameEmail(next) ? null : email;
+	await adminWrite(updates, `${oldName} s’appelle maintenant ${next}. Même mot de passe, nouvel identifiant.`);
+}
+async function adminReset(id) {
+	const account = usersByUid[id];
+	if (!adminCheck() || !account) return;
+	if (id === uid) return toast('Impossible sur ton propre compte.');
+	if (!confirm(`Créer un code de réinitialisation pour ${account.name} ?\n\nAvec ce code, ${account.name} choisira un nouveau mot de passe. L’ancien cessera de fonctionner.`)) return;
+	const code = [...crypto.getRandomValues(new Uint8Array(8))].map(byte => RESET_CODE_CHARS[byte % RESET_CODE_CHARS.length]).join('');
+	const lower = account.name.toLowerCase();
+	if (await adminWrite({ [`resets/${lower}`]: { code, name: account.name, expires: Date.now() + RESET_DURATION } })) {
+		adminState.lastCode = { name: account.name, code };
+		adminState.tab = 'accounts';
+		renderAdminDialog();
+	}
+}
+function adminCancelReset(lower) {
+	if (!adminCheck()) return;
+	if (adminState.lastCode?.name.toLowerCase() === lower) adminState.lastCode = null;
+	adminWrite({ [`resets/${lower}`]: null }, 'Code annulé.');
+}
+function adminCopyCode() {
+	const code = adminState.lastCode?.code;
+	if (!code) return;
+	navigator.clipboard?.writeText(code).then(() => toast('Code copié.'), () => toast(`Code : ${code}`));
+}
+async function adminToggleBan(id) {
+	const account = usersByUid[id];
+	if (!adminCheck() || !account) return;
+	if (isAdminName(account.name)) return toast('Impossible de bannir l’administrateur.');
+	const banning = !bannedUids[id];
+	if (banning && !confirm(`Bannir ${account.name} ?\n\nIl ne pourra plus jouer ni modifier la partie, et sera retiré de la partie en cours.`)) return;
+	if (!await adminWrite({ [`banned/${id}`]: banning ? true : null }, banning ? `${account.name} est banni(e).` : `${account.name} peut de nouveau jouer.`)) return;
+	if (banning && !sandbox && data.game?.players.includes(account.name)) adminEdit(`Retire ${account.name} (banni) de la partie.`, () => { leaveActiveGame(account.name); });
+}
+async function adminDelete(id) {
+	const account = usersByUid[id];
+	if (!adminCheck() || !account) return;
+	if (isAdminName(account.name) || id === uid) return toast('Impossible de supprimer le compte administrateur.');
+	if (sandbox) return toast('Quitte le mode test avant de supprimer un compte.');
+	if (!confirm(`Supprimer le compte ${account.name} ?\n\nSon profil est effacé et son identifiant redevient libre : il pourra recréer un compte avec le même nom. Cette action est définitive.`)) return;
+	const lower = account.name.toLowerCase();
+	const done = await adminWrite({ [`users/${id}`]: null, [`usernames/${lower}`]: null, [`aliases/${lower}`]: null, [`resets/${lower}`]: null, [`banned/${id}`]: null, [`presence/${id}`]: null }, `Compte ${account.name} supprimé.`);
+	if (done && data.game?.players.includes(account.name)) adminEdit(`Retire ${account.name} (compte supprimé) de la partie.`, () => { leaveActiveGame(account.name); });
+}
+async function adminSendAnnouncement() {
+	if (!adminCheck()) return;
+	const field = document.getElementById('admin-announce');
+	const text = cleanText(String(field?.value || '').trim()).slice(0, 300);
+	if (!text) return toast('Écris un message.');
+	if (await adminWrite({ announcement: { text, at: Date.now() } }, 'Annonce envoyée à tout le monde.')) {
+		if (field) field.value = '';
+		renderAdminDialog();
+	}
+}
+function adminClearAnnouncement() {
+	if (adminCheck()) adminWrite({ announcement: null }, 'Annonce retirée.');
+}
+const ANNOUNCE_KEY = 'la-veillee-annonce-lue';
+function dismissAnnouncement() {
+	if (announcement) localStorage.setItem(ANNOUNCE_KEY, String(announcement.at));
+	render();
+}
+function announcementBanner() {
+	if (!announcement || localStorage.getItem(ANNOUNCE_KEY) === String(announcement.at)) return '';
+	return `<div class="announce-banner" role="status"><div><div class="eyebrow">Annonce de l’administrateur</div><p>${esc(announcement.text)}</p></div><button class="btn btn-quiet btn-small" onclick="dismissAnnouncement()" aria-label="Masquer l’annonce">✕</button></div>`;
+}
+
+// --- Contrôle de la partie ---
+// En mode test, certaines fonctions du jeu exigent d'être le MJ : on joue l'action en tant que MJ fictif.
+function asManager(action) {
+	if (!sandbox) return action();
+	const viewer = data.currentUser;
+	data.currentUser = sandbox.gm;
+	try { return action(); } finally { data.currentUser = viewer; }
+}
+function adminEdit(label, change) {
+	if (!realAdmin() || !data.game) return;
+	const before = clone(data.game);
+	if (change(data.game) === false) return;
+	if (!sandbox) { adminUndo.push(before); if (adminUndo.length > ADMIN_UNDO_LIMIT) adminUndo.shift(); }
+	if (label && data.game) recordAudit(`[Admin] ${label}`);
+	save(); render();
+}
+function adminUndoLast() {
+	if (!realAdmin()) return;
+	if (sandbox) return sandboxUndo();
+	const previous = adminUndo.pop();
+	if (!previous) return toast('Rien à annuler.');
+	data.game = previous; save(); render(); toast('Dernière action admin annulée.');
+}
+function startNextNight(game) {
+	game.phase = 'night'; game.status = 'playing'; game.round = (game.round || 0) + 1; game.stage = 0; game.votes = {};
+	game.actions = {}; game.silenced = null; game.pendingHunter = null;
+	game.nightStages = getNightStages(game).map(stage => stage.role);
+}
+function adminCurrentTurn(game) {
+	if (game.status === 'ended') return { label: 'Partie terminée' };
+	if (game.pendingHunter) return { label: `Dernier tir du chasseur (${game.pendingHunter})`, skip: 'Annuler le tir du chasseur' };
+	if (game.phase === 'night') {
+		const stage = currentStages()[game.stage];
+		return stage ? { label: `Nuit ${game.round} · tour : ${stage.role}`, skip: `Passer le tour : ${stage.role}` } : { label: `Nuit ${game.round} · tous les rôles ont agi`, skip: 'Annoncer le matin (résoudre la nuit)' };
+	}
+	if (game.phase === 'election') return { label: 'Élection du maire', skip: 'Passer l’élection (pas de maire)' };
+	if (game.phase === 'day') return { label: `Jour ${game.round} · discussion`, skip: 'Ouvrir le vote du village' };
+	if (game.phase === 'vote') return { label: `Jour ${game.round} · vote du village`, skip: 'Passer le vote (personne n’est éliminé)' };
+	return { label: game.phase };
+}
+function adminSkip() {
+	const game = data.game;
+	if (!game || game.status !== 'playing') return;
+	if (game.pendingHunter) return adminEdit(`Annule le tir de ${game.pendingHunter}.`, () => { asManager(() => hunterShot('')); });
+	if (game.phase === 'night') {
+		const stage = currentStages()[game.stage];
+		if (stage) return adminEdit(`Passe le tour de ${stage.role}.`, current => { current.stage++; });
+		return adminEdit('Annonce le matin.', () => { finishNight(); });
+	}
+	if (game.phase === 'election') return adminEdit('Passe l’élection du maire.', current => { current.phase = 'day'; current.stage = 0; current.votes = {}; current.history.unshift('L’élection est annulée : le village n’a pas de maire pour le moment.'); });
+	if (game.phase === 'day') return adminEdit('Ouvre le vote.', current => { current.phase = 'vote'; current.votes = {}; current.history.unshift('Le vote du village est ouvert.'); });
+	if (game.phase === 'vote') return adminEdit('Passe le vote du village.', current => { current.history.unshift('Le vote est annulé : personne n’est éliminé.'); startNextNight(current); });
+}
+function adminGoStage(index) {
+	const game = data.game;
+	if (game?.phase !== 'night' || !currentStages()[index]) return;
+	adminEdit(`Va au tour de ${currentStages()[index].role}.`, current => { current.stage = index; current.pendingHunter = null; });
+}
+function adminPhase(phase) {
+	const labels = { night: 'nuit suivante', 'night-restart': 'recommencer cette nuit', election: 'élection du maire', day: 'jour (discussion)', vote: 'vote du village' };
+	if (!labels[phase] || !data.game || data.game.status === 'lobby') return;
+	adminEdit(`Saut à : ${labels[phase]}.`, game => {
+		game.status = 'playing'; game.pendingHunter = null; game.stage = 0; game.votes = {};
+		if (phase === 'night') { startNextNight(game); game.history.unshift(`La nuit ${game.round} tombe sur le village.`); return; }
+		if (phase === 'night-restart') {
+			game.round = Math.max(1, game.round || 0);
+			game.phase = 'night'; game.actions = {};
+			game.nightStages = getNightStages(game).map(stage => stage.role);
+			game.history.unshift(`La nuit ${game.round} recommence.`);
+			return;
+		}
+		game.phase = phase;
+		if (!game.round) game.round = 1;
+		if (phase === 'vote') game.history.unshift('Le vote du village est ouvert.');
+	});
+}
+// Ajoute le tour d'un rôle à la nuit en cours (même hors de son ordre habituel) et le rend actif.
+// Hors de la nuit, ouvre une nuit spéciale qui ne contient que ce tour.
+function adminTriggerStage() {
+	const role = document.getElementById('admin-stage-role')?.value;
+	const game = data.game;
+	if (!role || !game || game.status === 'lobby') return toast('Choisis un rôle.');
+	adminEdit(`Réveille : ${role}.`, current => {
+		current.status = 'playing'; current.pendingHunter = null;
+		if (current.phase !== 'night') {
+			current.phase = 'night'; current.round = Math.max(1, current.round || 0); current.actions = {}; current.votes = {};
+			current.nightStages = [role]; current.stage = 0;
+			current.history.unshift(`Événement spécial : ${role} se réveille.`);
+			return;
+		}
+		if (!Array.isArray(current.nightStages)) current.nightStages = currentStages().map(stage => stage.role);
+		const existing = current.nightStages.indexOf(role);
+		if (existing >= 0) {
+			current.stage = existing;
+			delete current.actions[nightActionKey(role)];
+		} else {
+			current.stage = Math.min(current.stage, current.nightStages.length);
+			current.nightStages.splice(current.stage, 0, role);
+		}
+	});
+}
+const ADMIN_PLAYER_EVENTS = {
+	kill: 'Tuer (avec effets : amoureux, Enfant sauvage, Chasseur)',
+	'kill-quiet': 'Tuer sans aucun effet',
+	revive: 'Ranimer',
+	hunter: 'Déclencher le tir du Chasseur pour ce joueur',
+	mayor: 'Nommer maire',
+	lover: 'Ajouter / retirer des amoureux',
+	silence: 'Rendre muet / lui rendre la parole',
+	douse: 'Marquer / démarquer d’essence',
+	infect: 'Infecter (devient Loup-garou)',
+	reveal: 'Révéler son rôle au village',
+	eject: 'Expulser de la partie'
+};
+function adminPlayerEvent(name = document.getElementById('admin-event-player')?.value, kind = document.getElementById('admin-event-kind')?.value) {
+	const game = data.game;
+	if (!name || !ADMIN_PLAYER_EVENTS[kind] || !game?.players.includes(name)) return toast('Choisis un joueur et un événement.');
+	if (kind === 'eject' && !confirm(`Expulser ${name} de la partie ?`)) return;
+	const events = {
+		kill: current => {
+			if (!isAlive(name)) return false;
+			current.dead.push(name);
+			current.history.unshift(`${name} est éliminé(e). Son rôle était ${current.assignments[name] || 'inconnu'}.`);
+			applyRoleDeathEffects(current, name);
+			if (current.assignments[name] === 'Chasseur' && !current.pendingHunter) current.pendingHunter = name;
+		},
+		'kill-quiet': current => {
+			if (!isAlive(name)) return false;
+			current.dead.push(name);
+			current.history.unshift(`${name} est éliminé(e).`);
+		},
+		revive: current => {
+			if (isAlive(name)) return false;
+			current.dead = current.dead.filter(player => player !== name);
+			current.history.unshift(`${name} revient à la vie !`);
+		},
+		hunter: current => { current.pendingHunter = name; },
+		mayor: current => { current.mayor = name; current.history.unshift(`${name} devient maire du village.`); },
+		lover: current => {
+			const lovers = current.lovers || [];
+			current.lovers = lovers.includes(name) ? lovers.filter(player => player !== name) : [...lovers, name];
+		},
+		silence: current => { current.silenced = current.silenced === name ? null : name; },
+		douse: current => {
+			const doused = current.doused || [];
+			current.doused = doused.includes(name) ? doused.filter(player => player !== name) : [...doused, name];
+		},
+		infect: current => {
+			current.assignments[name] = 'Loup-garou';
+			current.history.unshift('Une victime a été infectée et rejoint la meute.');
+		},
+		reveal: current => { current.history.unshift(`Le rôle de ${name} est révélé : ${current.assignments[name] || 'aucun rôle'}.`); },
+		eject: () => { leaveActiveGame(name); }
+	};
+	adminEdit(`${ADMIN_PLAYER_EVENTS[kind]} : ${name}.`, events[kind]);
+}
+function adminVillageEvent(kind = document.getElementById('admin-village-event')?.value) {
+	if (!data.game) return;
+	if (kind === 'journal') {
+		const text = cleanText((prompt('Message à ajouter au journal du village :', '') || '').trim()).slice(0, 200);
+		if (!text) return;
+		return adminEdit(`Ajoute au journal : ${text}`, current => { current.history.unshift(text); });
+	}
+	const events = {
+		bear: ['L’ours gronde', current => { current.history.unshift('L’ours gronde cette nuit.'); }],
+		'no-mayor': ['Retire le maire', current => { if (!current.mayor) return false; current.history.unshift(`${current.mayor} n’est plus maire.`); current.mayor = null; }],
+		'clear-votes': ['Efface les votes', current => { current.votes = {}; }],
+		'revive-all': ['Ranime tout le monde', current => { current.dead = []; current.pendingHunter = null; current.history.unshift('Miracle : tous les villageois reviennent à la vie !'); }],
+		'refresh-stages': ['Recalcule l’ordre de la nuit', current => {
+			if (current.phase !== 'night') return false;
+			const role = currentStages()[current.stage]?.role;
+			current.nightStages = getNightStages(current).map(stage => stage.role);
+			current.stage = Math.max(0, role ? current.nightStages.indexOf(role) : 0);
+		}],
+		winner: ['Vérifie les conditions de victoire', () => { if (!asManager(() => checkWinner())) { toast('Personne n’a encore gagné.'); return false; } }]
+	};
+	if (!events[kind]) return toast('Choisis un événement.');
+	adminEdit(`${events[kind][0]}.`, events[kind][1]);
+}
+function adminSetRole(name, role) {
+	if (!ROLE_INFO[role] || !data.game?.players.includes(name)) return;
+	adminEdit(`Change le rôle de ${name} : ${role}.`, game => { game.assignments[name] = role; });
+}
+function adminSetPower(key, value) {
+	const labels = { 'potion-save': 'potion de vie', 'potion-kill': 'potion de mort', infection: 'infection', ancient: 'vie en plus de l’Ancien', salvateur: 'Salvateur libre' };
+	adminEdit(`${labels[key] || key} : ${value ? 'disponible' : 'utilisé'}.`, game => {
+		game.potions = game.potions || { save: true, kill: true };
+		if (key === 'potion-save') game.potions.save = value;
+		if (key === 'potion-kill') game.potions.kill = value;
+		if (key === 'infection') game.infectionUsed = !value;
+		if (key === 'ancient') game.ancientSaved = !value;
+		if (key === 'salvateur' && value) game.protectedLastRound = null;
+	});
+}
+function adminTogglePause() {
+	adminEdit(data.game?.paused ? 'Reprend la partie.' : 'Met la partie en pause.', game => { game.paused = !game.paused; });
+}
+function adminVictory(kind) {
+	const messages = { village: 'Les villageois ont gagné !', wolves: 'Les loups-garous ont gagné !', lovers: 'Les amoureux ont gagné !', solo: 'Un joueur solitaire a gagné !' };
+	let text = messages[kind];
+	if (kind === 'custom') text = cleanText((prompt('Message de fin de partie :', '') || '').trim()).slice(0, 200);
+	if (!text || !confirm(`Terminer la partie maintenant ?\n\n« ${text} »`)) return;
+	adminEdit(`Termine la partie : ${text}`, game => { game.phase = 'ended'; game.status = 'ended'; game.pendingHunter = null; game.paused = false; game.history.unshift(text); });
+}
+function adminSetMaster(name) {
+	const game = data.game;
+	if (!name || !game) return;
+	if (sandbox) return toast('En mode test, le MJ ne change pas.');
+	if (game.players.includes(name)) return toast('Ce joueur participe à la partie : il ne peut pas devenir MJ.');
+	adminEdit(`Désigne ${name} comme maître du jeu.`, current => { current.gameMaster = name; current.history.unshift(`${name} devient le maître du jeu.`); });
+}
+function adminShowHistory() { asManager(() => showGameHistory()); }
+
+// --- Affichage du menu ---
+function openAdmin(tab) {
+	if (!realAdmin()) return;
+	adminState.open = true;
+	if (tab) adminState.tab = tab;
+	renderAdminDialog();
+}
+function adminTabs() {
+	const tabs = [['game', 'Partie'], ['accounts', 'Comptes'], ['announce', 'Annonce']];
+	return `<div class="auth-tabs admin-tabs" role="tablist">${tabs.map(([key, label]) => `<button class="auth-tab ${adminState.tab === key ? 'active' : ''}" role="tab" aria-selected="${adminState.tab === key}" onclick="adminState.tab='${key}';renderAdminDialog()">${label}</button>`).join('')}</div>`;
+}
+function adminGameTab() {
+	const game = data.game;
+	if (!game) return '<p class="empty">Aucune partie en cours. Ouvre un salon depuis la table de contrôle.</p>';
+	if (game.status === 'lobby') return `<p class="notice">La partie n’a pas encore commencé (${game.players.length} / ${game.playerLimit} joueurs). Les commandes de partie apparaissent dès son lancement.</p>`;
+	const turn = adminCurrentTurn(game);
+	const alive = game.players.filter(isAlive);
+	const playerOptions = game.players.map(name => `<option value="${esc(name)}">${esc(name)}${isAlive(name) ? '' : ' (mort)'}</option>`).join('');
+	const stages = game.phase === 'night' ? currentStages().map((stage, index) => `<button class="btn btn-small ${index === game.stage ? 'btn-primary' : ''}" onclick="adminGoStage(${index})">${index + 1}. ${esc(stage.role)}</button>`).join('') : '';
+	const voting = ['election', 'vote'].includes(game.phase) && !game.pendingHunter;
+	const tally = voting ? voteTally() : [];
+	const votes = voting ? `<p class="player-meta">${Object.keys(game.votes).length} vote(s) sur ${alive.length} : ${tally.map(([name, count]) => `${esc(name)} (${count})`).join(', ') || 'aucun'}</p><button class="btn btn-small" onclick="adminEdit('${game.phase === 'election' ? 'Clôt l’élection.' : 'Dépouille les votes.'}', () => { asManager(() => ${game.phase === 'election' ? 'resolveElection' : 'resolveDayVote'}()); })">${game.phase === 'election' ? 'Clore l’élection' : 'Dépouiller les votes'}</button>` : '';
+	const toggle = (key, label, on) => `<label class="debug-check"><input type="checkbox" ${on ? 'checked' : ''} onchange="adminSetPower('${key}', this.checked)"> ${label}</label>`;
+	const roleOptions = current => Object.keys(ROLE_INFO).map(role => `<option value="${esc(role)}" ${role === current ? 'selected' : ''}>${esc(role)}</option>`).join('');
+	const tags = name => [game.mayor === name ? 'maire' : '', (game.lovers || []).includes(name) ? '♥' : '', game.silenced === name ? 'muet' : '', (game.doused || []).includes(name) ? 'essence' : '', game.pendingHunter === name ? 'tir en attente' : ''].filter(Boolean).join(' · ');
+	const rows = game.players.map(name => `<div class="debug-player ${isAlive(name) ? '' : 'is-dead'}"><span class="player-name">${esc(name)}${tags(name) ? `<small class="player-meta"> · ${esc(tags(name))}</small>` : ''}</span><select aria-label="Rôle de ${esc(name)}" onchange="adminSetRole(${jsArg(name)}, this.value)">${game.assignments[name] ? '' : '<option value="" selected>Sans rôle</option>'}${roleOptions(game.assignments[name])}</select><button class="btn btn-small ${isAlive(name) ? 'btn-danger' : ''}" onclick="adminPlayerEvent(${jsArg(name)}, '${isAlive(name) ? 'kill' : 'revive'}')">${isAlive(name) ? 'Tuer' : 'Ranimer'}</button></div>`).join('');
+	const masterOptions = (sandbox ? [] : onlineUsers()).filter(name => !game.players.includes(name) && name !== game.gameMaster).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+	const stageRoles = NIGHT_ORDER.map(stage => `<option value="${esc(stage.role)}">${esc(stage.role)}</option>`).join('');
+	const undoCount = sandbox ? sandbox.undo.length : adminUndo.length;
+	return `<div class="admin-status ${game.paused ? 'is-paused' : ''}"><div><div class="eyebrow">En ce moment</div><strong>${esc(turn.label)}</strong>${game.paused ? '<div class="player-meta">Partie en pause : seuls les admins peuvent agir.</div>' : ''}</div>
+			<div class="top-actions admin-row"><button class="btn btn-small" onclick="adminTogglePause()">${game.paused ? 'Reprendre' : 'Pause'}</button><button class="btn btn-small" onclick="adminUndoLast()" ${undoCount ? '' : 'disabled'}>Annuler (${undoCount})</button></div></div>
+		${turn.skip && game.status === 'playing' ? `<button class="btn btn-primary full" onclick="adminSkip()">${esc(turn.skip)}</button>` : ''}
+		${votes}
+		<div class="divider"></div><h3>Aller à</h3>
+		${stages ? `<p class="player-meta">Tours de cette nuit : clique pour y aller directement.</p><div class="admin-chips">${stages}</div>` : ''}
+		<div class="top-actions admin-row"><button class="btn btn-small" onclick="adminPhase('night')">Nuit suivante</button><button class="btn btn-small" onclick="adminPhase('night-restart')">Recommencer la nuit</button><button class="btn btn-small" onclick="adminPhase('election')">Élection</button><button class="btn btn-small" onclick="adminPhase('day')">Jour</button><button class="btn btn-small" onclick="adminPhase('vote')">Vote</button></div>
+		<div class="divider"></div><h3>Déclencher un événement</h3>
+		<label for="admin-stage-role">Réveiller un rôle maintenant</label>
+		<div class="top-actions admin-row"><select id="admin-stage-role">${stageRoles}</select><button class="btn btn-small" onclick="adminTriggerStage()">Réveiller</button></div>
+		<p class="player-meta">Le tour est ajouté à la nuit en cours et devient le tour actif. En plein jour, une nuit spéciale s’ouvre avec ce seul tour.</p>
+		<label for="admin-event-player">Sur un joueur</label>
+		<div class="admin-event"><select id="admin-event-player">${playerOptions}</select><select id="admin-event-kind" aria-label="Événement">${Object.entries(ADMIN_PLAYER_EVENTS).map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('')}</select><button class="btn btn-small" onclick="adminPlayerEvent()">Déclencher</button></div>
+		<label for="admin-village-event">Sur le village</label>
+		<div class="top-actions admin-row"><select id="admin-village-event"><option value="bear">L’ours gronde</option><option value="journal">Écrire dans le journal du village…</option><option value="clear-votes">Effacer les votes</option><option value="no-mayor">Retirer le maire</option><option value="revive-all">Ranimer tout le monde</option><option value="refresh-stages">Recalculer l’ordre de la nuit</option><option value="winner">Vérifier si quelqu’un a gagné</option></select><button class="btn btn-small" onclick="adminVillageEvent()">Déclencher</button></div>
+		<div class="divider"></div><h3>Pouvoirs restants</h3>
+		<div class="debug-checks">${toggle('potion-save', 'Potion de vie', game.potions?.save)}${toggle('potion-kill', 'Potion de mort', game.potions?.kill)}${toggle('infection', 'Infection', !game.infectionUsed)}${toggle('ancient', 'Vie en plus de l’Ancien', !game.ancientSaved)}${toggle('salvateur', 'Salvateur libre de reprotéger', !game.protectedLastRound)}</div>
+		<div class="divider"></div><h3>Joueurs et rôles</h3><div class="debug-players">${rows}</div>
+		<div class="divider"></div><h3>Fin de partie</h3>
+		<div class="top-actions admin-row"><button class="btn btn-small" onclick="adminVictory('village')">Victoire du village</button><button class="btn btn-small" onclick="adminVictory('wolves')">Victoire des loups</button><button class="btn btn-small" onclick="adminVictory('lovers')">Victoire des amoureux</button><button class="btn btn-small" onclick="adminVictory('solo')">Victoire d’un solitaire</button><button class="btn btn-small" onclick="adminVictory('custom')">Autre…</button></div>
+		<div class="divider"></div><h3>Maître du jeu</h3>
+		<p class="player-meta">Actuel : ${esc(game.gameMaster)}</p>
+		${sandbox ? '<p class="player-meta">Le MJ ne change pas en mode test.</p>' : masterOptions ? `<div class="top-actions admin-row"><select id="admin-master" aria-label="Nouveau maître du jeu">${masterOptions}</select><button class="btn btn-small" onclick="adminSetMaster(document.getElementById('admin-master').value)">Désigner</button></div>` : '<p class="player-meta">Aucun autre compte connecté hors de la partie.</p>'}
+		<div class="divider"></div><button class="btn btn-small" onclick="adminShowHistory()">Historique complet de la partie</button>`;
+}
+function adminAccountsTab() {
+	const filter = (adminState.filter || '').toLowerCase();
+	const accounts = adminAccounts().filter(account => account.name.toLowerCase().includes(filter));
+	const code = adminState.lastCode;
+	const codeBox = code ? `<div class="admin-code"><div class="eyebrow">Code de réinitialisation · ${esc(code.name)}</div><strong>${esc(code.code)}</strong><p class="player-meta">Valable 24 h, une seule fois. Donne-le à ${esc(code.name)} : sur l’écran de connexion, « Mot de passe oublié ? », il entre son identifiant, ce code et son nouveau mot de passe.</p><button class="btn btn-small" onclick="adminCopyCode()">Copier le code</button></div>` : '';
+	const resets = Object.entries(resetsByName).filter(([, reset]) => isObj(reset)).map(([lower, reset]) => {
+		const expired = Number(reset.expires) <= Date.now();
+		const when = new Date(Number(reset.expires)).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+		return `<div class="presence-row"><span>${esc(reset.name || lower)} · <code>${esc(reset.code)}</code> · ${expired ? 'expiré' : `jusqu’à ${esc(when)}`}</span><button class="btn btn-quiet btn-small" onclick="adminCancelReset(${jsArg(lower)})">Annuler</button></div>`;
+	}).join('');
+	const rows = accounts.map(account => {
+		const meta = [account.online ? '<span class="presence-status">En ligne</span>' : '<span class="presence-status offline">Hors ligne</span>', account.admin ? 'Administrateur' : '', account.inGame ? 'Dans la partie' : '', account.banned ? '<strong class="banned-tag">Banni</strong>' : ''].filter(Boolean).join(' · ');
+		const actions = account.admin ? '' : `<div class="admin-account-actions"><button class="btn btn-small" onclick="adminRename(${jsArg(account.id)})">Renommer</button><button class="btn btn-small" onclick="adminReset(${jsArg(account.id)})">Mot de passe</button><button class="btn btn-small" onclick="adminToggleBan(${jsArg(account.id)})">${account.banned ? 'Débannir' : 'Bannir'}</button><button class="btn btn-small btn-danger" onclick="adminDelete(${jsArg(account.id)})">Supprimer</button></div>`;
+		return `<div class="admin-account ${account.banned ? 'is-banned' : ''}"><div><div class="player-name">${esc(account.name)}</div><div class="player-meta">${meta}</div></div>${actions}</div>`;
+	}).join('');
+	return `${codeBox}
+		<label for="admin-filter">Rechercher un compte</label><input id="admin-filter" placeholder="Identifiant" autocomplete="off" oninput="adminState.filter=this.value;renderAdminDialog()">
+		<p class="player-meta">${Object.keys(usersByUid).length} compte(s) · ${presenceUids.length} en ligne</p>
+		<div class="admin-accounts">${rows || '<p class="empty">Aucun compte trouvé.</p>'}</div>
+		${resets ? `<div class="divider"></div><h3>Codes en attente</h3><div class="presence-list">${resets}</div>` : ''}
+		<div class="divider"></div><p class="player-meta">Renommer : la personne garde son mot de passe et se connecte avec le nouvel identifiant. Bannir : elle ne peut plus jouer jusqu’à ce que tu la débannisses. Supprimer : son identifiant redevient libre.</p>`;
+}
+function adminAnnounceTab() {
+	return `<p class="muted">Le message s’affiche en haut de l’écran de tous les joueurs connectés, jusqu’à ce qu’ils le masquent.</p>
+		${announcement ? `<div class="notice"><strong>Annonce actuelle :</strong> ${esc(announcement.text)}</div><button class="btn btn-small btn-danger" style="margin-top:10px" onclick="adminClearAnnouncement()">Retirer l’annonce</button><div class="divider"></div>` : ''}
+		<label for="admin-announce">Nouveau message</label><textarea id="admin-announce" maxlength="300" rows="3" placeholder="Ex. : la partie reprend dans 5 minutes !"></textarea>
+		<button class="btn btn-primary full" style="margin-top:10px" onclick="adminSendAnnouncement()">Envoyer à tout le monde</button>`;
+}
+function renderAdminDialog() {
+	let dialog = document.getElementById('admin-dialog');
+	if (!adminState.open || !realAdmin() || booting) { if (dialog?.open) dialog.close(); return; }
+	if (!dialog) {
+		dialog = document.createElement('dialog');
+		dialog.id = 'admin-dialog';
+		dialog.className = 'player-dialog admin-dialog';
+		dialog.addEventListener('close', () => { adminState.open = false; adminState.lastCode = null; dialog.dataset.html = ''; });
+		document.body.append(dialog);
+	}
+	const body = adminState.tab === 'accounts' ? adminAccountsTab() : adminState.tab === 'announce' ? adminAnnounceTab() : adminGameTab();
+	const html = `<form method="dialog"><button class="btn btn-quiet btn-small dialog-close" aria-label="Fermer">✕</button></form><div class="eyebrow">Administration${sandbox ? ' · mode test' : ''}</div><h2>Menu admin</h2>${adminTabs()}<div class="admin-body">${body}</div>`;
+	if (html !== dialog.dataset.html) {
+		// Garde les champs en cours de saisie, le focus et le défilement pendant les mises à jour en direct.
+		const fields = [...dialog.querySelectorAll('select[id], input[id]:not([type="checkbox"]), textarea[id]')].map(field => [field.id, field.value]);
+		const active = dialog.contains(document.activeElement) ? document.activeElement : null;
+		const caret = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+		const scroll = dialog.scrollTop;
+		dialog.innerHTML = html;
+		dialog.dataset.html = html;
+		for (const [id, value] of fields) {
+			const field = dialog.querySelector(`#${CSS.escape(id)}`);
+			if (!field) continue;
+			if (field.tagName === 'SELECT') { if ([...field.options].some(option => option.value === value)) field.value = value; }
+			else field.value = value;
+		}
+		const filter = dialog.querySelector('#admin-filter');
+		if (filter && !fields.some(([id]) => id === 'admin-filter')) filter.value = adminState.filter || '';
+		if (active?.id) {
+			const next = dialog.querySelector(`#${CSS.escape(active.id)}`);
+			next?.focus({ preventScroll: true });
+			if (next && caret !== null && typeof next.setSelectionRange === 'function') try { next.setSelectionRange(caret, caret); } catch (_) {}
+		}
+		dialog.scrollTop = scroll;
+	}
+	if (!dialog.open) dialog.showModal();
+}
+function renderBanned() {
+	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel"><div class="eyebrow">Compte suspendu</div><h2>Tu ne peux plus jouer pour le moment</h2><p class="muted">L’administrateur a suspendu ce compte. Contacte-le si tu penses que c’est une erreur.</p><button class="btn btn-primary" onclick="logout()">Déconnexion</button></section></div>`;
+}
 function render() {
 	if (sandbox && !user()) data.currentUser = sandbox.gm;
 	roleCategoryOpenState = new Set([...document.querySelectorAll('details[data-role-category-key]')].filter(details => details.open).map(details => details.dataset.roleCategoryKey));
 	topbar();
-	if (booting) return renderBoot();
-	if (!user()) return renderAuth();
-	renderLobby();
+	if (booting) renderBoot();
+	else if (!user()) renderAuth();
+	else if (isBanned()) renderBanned();
+	else renderLobby();
+	renderAdminDialog();
 }
 document.documentElement.dataset.theme = localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light';
 document.querySelector('meta[name="theme-color"]').content = document.documentElement.dataset.theme === 'dark' ? '#171717' : '#ffffff';
