@@ -35,7 +35,7 @@ const ROLE_INFO = {
 	'Tripidon': 'Désigne trois amoureux pendant la première nuit.',
 	'Voyeur': 'Observe si la personne choisie a utilisé un pouvoir ou a été ciblée par les loups pendant la nuit.',
 	'Goblin': 'Désigne une personne dont il mangera la nourriture; cette action se déroule irl.',
-	'Usurpateur': 'Vole un vêtement à une personne et en copie le rôle pour un tour puis le mj applique ses effets.',
+	'Usurpateur': 'Rôle solitaire : il gagne seul s’il est le dernier survivant. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour (le MJ applique les effets). Il voit le rôle de chacun dans sa liste, mais chaque rôle affiché a une chance sur deux d’être faux.',
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
@@ -48,8 +48,9 @@ const ROLE_CATEGORIES = {
 		{ name: 'Solitaires', roles: ['Loup-garou blanc', 'Ange', 'Pyromane'] }
 	],
 	Custom: [
-		{ name: 'Village', roles: ['Dormeur', 'Tripidon', 'Voyeur', 'Goblin', 'Usurpateur', 'Doduick', 'Chaise longue'] },
-		{ name: 'Loups-garous', roles: ['Loup-garou voyante'] }
+		{ name: 'Village', roles: ['Dormeur', 'Tripidon', 'Voyeur', 'Goblin', 'Doduick', 'Chaise longue'] },
+		{ name: 'Loups-garous', roles: ['Loup-garou voyante'] },
+		{ name: 'Solitaires', roles: ['Usurpateur'] }
 	]
 };
 const INFECT_ROLE = "L'infect père des loups";
@@ -57,7 +58,7 @@ const WOLF_SEER = 'Loup-garou voyante';
 const PACK_ROLES = ['Loup-garou', "L'infect père des loups", 'Grand méchant loup'];
 const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER];
 const NIGHT_ORDER = [
-	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour. Le MJ appliquera les effets.' },
+	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour. Le MJ appliquera les effets. Attention : chaque rôle affiché a une chance sur deux d’être faux.' },
 	{ role: 'Cupidon', firstNight: true, prompt: 'Désigne deux joueurs qui seront amoureux.' },
 	{ role: 'Tripidon', firstNight: true, prompt: 'Désigne trois joueurs qui formeront un trouple.' },
 	{ role: 'Amoureux', firstNight: true, gmOnly: true, when: game => game.players.some(player => isAlive(player) && ['Cupidon', 'Tripidon'].includes(game.assignments[player])), prompt: 'Les amoureux se réveillent et se reconnaissent. Le MJ confirme quand c’est fait.' },
@@ -880,7 +881,13 @@ function stagePanel() {
 	} else if (stage.role === 'Enfant sauvage' || stage.role === 'Salvateur' || stage.role === 'Dormeur' || stage.role === 'Voyeur' || stage.role === 'Goblin' || stage.role === 'Usurpateur') {
 		const labels = { 'Enfant sauvage': 'Choisir le modèle', Salvateur: 'Protéger', Dormeur: 'Rendre silencieux', Voyeur: 'Observer', Goblin: 'Cible en présentiel', Usurpateur: 'Copier le rôle de' };
 		const prior = stage.role === 'Salvateur' ? game.protectedLastRound : null;
-		const options = game.players.filter(name => isAlive(name) && name !== prior).map(name => `<option value="${esc(name)}">${esc(name)}${stage.role === 'Usurpateur' ? ` · ${esc(game.assignments[name] || 'Sans rôle')}` : ''}</option>`).join('');
+		const usurperLabel = name => {
+			const truth = game.assignments[name] || 'Sans rôle';
+			const shown = usurperShownRole(game, name);
+			// Le MJ voit le vrai rôle et ce qui est montré à l'Usurpateur ; l'Usurpateur ne voit que le rôle affiché.
+			return canManage() ? ` · ${truth}${shown !== truth ? ` (montré : ${shown})` : ''}` : ` · ${shown}`;
+		};
+		const options = game.players.filter(name => isAlive(name) && name !== prior && !(stage.role === 'Usurpateur' && game.assignments[name] === 'Usurpateur' && name === data.currentUser)).map(name => `<option value="${esc(name)}">${esc(name)}${stage.role === 'Usurpateur' ? esc(usurperLabel(name)) : ''}</option>`).join('');
 		action = `<div class="form-grid">${selectTarget('night-target', labels[stage.role], options)}<button class="btn" onclick="nightAction(${jsArg(stage.role)})">Confirmer</button></div>${stage.role === 'Goblin' ? '<p class="player-meta">À réaliser hors du site, en présentiel.</p>' : ''}`;
 	} else if (stage.role === 'Amoureux') {
 		const lovers = (game.lovers || []).filter(name => game.players.includes(name));
@@ -1222,6 +1229,18 @@ function chooseMayorSuccessor(target) {
 	recordAudit(`${data.currentUser === previous ? 'Le maire mort' : 'Le MJ, pour le maire mort,'} désigne ${target} comme successeur.`);
 	resumeAfterDeath();
 }
+// Rôle montré à l'Usurpateur pour un joueur : une fois sur deux le vrai, sinon un faux pris dans la composition.
+// Le tirage dépend de la partie, de la nuit et du joueur : il reste le même à chaque affichage de la nuit.
+function usurperShownRole(game, name) {
+	const truth = game.assignments[name] || 'Sans rôle';
+	let hash = 2166136261;
+	for (const char of `${game.title}|${game.gameMaster}|${game.round}|${name}|${game.players.join(',')}`) { hash ^= char.codePointAt(0); hash = Math.imul(hash, 16777619); }
+	hash >>>= 0;
+	if (hash % 2 === 0) return truth;
+	const inGame = Object.entries(game.roles || {}).filter(([role, count]) => count > 0 && role !== truth).map(([role]) => role);
+	const pool = inGame.length ? inGame : Object.keys(ROLE_INFO).filter(role => role !== truth);
+	return pool[(hash >>> 1) % pool.length];
+}
 function checkWinner() {
 	const game = data.game;
 	const alive = game.players.filter(isAlive);
@@ -1233,6 +1252,15 @@ function checkWinner() {
 		game.history.unshift(lovers.length > 2 ? 'Le trouple a gagné : ils sont les derniers survivants !' : 'Les amoureux ont gagné : ils sont les derniers survivants !');
 		save(); render(); return true;
 	}
+	// L'Usurpateur joue pour lui seul : il gagne s'il est le dernier survivant, et le village
+	// ne gagne pas tant qu'il est en vie.
+	const usurpers = alive.filter(name => game.assignments[name] === 'Usurpateur');
+	if (alive.length && usurpers.length === alive.length) {
+		game.phase = 'ended'; game.status = 'ended';
+		game.history.unshift(`L’Usurpateur ${usurpers.join(', ')} a gagné : il est le dernier survivant !`);
+		save(); render(); return true;
+	}
+	if (wolves === 0 && usurpers.length) return false;
 	if (wolves === 0 || wolves >= alive.length - wolves) {
 		game.phase = 'ended'; game.status = 'ended';
 		game.history.unshift(wolves === 0 ? 'Les villageois ont gagné !' : 'Les loups-garous ont gagné !');
