@@ -1033,7 +1033,7 @@ function nightAction(role, decision = null) {
 		if (!target || target === data.currentUser) return toast('Choisis une autre personne.');
 		const copiedRole = game.assignments[target] || null;
 		game.actions[role] = { player: data.currentUser, target, copiedRole, expiresAfterRound: game.round };
-		game.history.unshift(`L’Usurpateur vole un vêtement à ${target}.`);
+		game.history.unshift('L’Usurpateur a volé un vêtement.');
 		if (USURP_TURN_ROLES.includes(copiedRole)) insertUsurperStage(game, copiedRole);
 	} else if (role === 'Doduick') {
 		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
