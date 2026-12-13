@@ -807,6 +807,19 @@ function castVote(kind, name) {
 	recordAudit(`Vote pour ${name} (${kind === 'mayor' ? 'élection du maire' : 'vote du village'}).`);
 	save(); render();
 }
+// Votes du tour en cours, visibles par tout le monde (élection du maire et vote du village).
+// Les votes sont remis à zéro à chaque nouveau vote : seuls ceux de ce tour apparaissent.
+function voteBoard() {
+	const game = data.game;
+	const voters = game.players.filter(isAlive);
+	const tally = voteTally();
+	const groups = tally.map(([target, count]) => {
+		const names = Object.entries(game.votes).filter(([, chosen]) => chosen === target).map(([voter]) => voter).sort((left, right) => left.localeCompare(right, 'fr'));
+		return `<div class="vote-line"><strong>${esc(target)}</strong> <span class="vote-count">${count} vote${count > 1 ? 's' : ''}</span><div class="player-meta">${names.map(esc).join(', ')}</div></div>`;
+	}).join('');
+	const waiting = voters.filter(name => !game.votes[name]);
+	return `<div class="vote-board"><h3>Votes de ce tour</h3>${groups || '<p class="player-meta">Personne n’a encore voté.</p>'}${waiting.length ? `<p class="player-meta">Pas encore voté : ${waiting.map(esc).join(', ')}</p>` : '<p class="player-meta">Tout le monde a voté.</p>'}</div>`;
+}
 function voteTally() {
 	const counts = {};
 	Object.values(data.game.votes).forEach(name => counts[name] = (counts[name] || 0) + 1);
@@ -1283,13 +1296,13 @@ function renderGame() {
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
 	let body = '';
 	if (game.phase === 'election') {
-		body = `<p class="muted">Chaque joueur vivant vote pour le candidat de son choix.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) ? candidateButtons('mayor') : '<p class="notice">Tu es spectateur de cette élection.</p>'}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveElection()">Clore l’élection</button>` : ''}`;
+		body = `<p class="muted">Chaque joueur vivant vote pour le candidat de son choix.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) ? candidateButtons('mayor') : '<p class="notice">Tu es spectateur de cette élection.</p>'}${voteBoard()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveElection()">Clore l’élection</button>` : ''}`;
 	} else if (game.phase === 'night') {
 		body = stagePanel();
 	} else if (game.phase === 'day') {
 		body = `<p class="muted">${esc(game.history[0] || 'Le village se réveille.')}</p>${canManage() ? '<button class="btn btn-primary full" onclick="openVote()">Ouvrir le vote du village</button>' : '<p class="notice">Discutez ensemble, puis le maître du jeu ouvrira le vote.</p>'}`;
 	} else if (game.phase === 'vote') {
-		body = `<p class="muted">Choisissez qui le village souhaite éliminer. Le maire vote comme les autres.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) ? candidateButtons('day') : '<p class="notice">Tu ne peux pas participer à ce vote.</p>'}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveDayVote()">Dépouiller les votes</button>` : ''}`;
+		body = `<p class="muted">Choisissez qui le village souhaite éliminer. Le maire vote comme les autres.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) ? candidateButtons('day') : '<p class="notice">Tu ne peux pas participer à ce vote.</p>'}${voteBoard()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveDayVote()">Dépouiller les votes</button>` : ''}`;
 	} else if (game.phase === 'ended') {
 		const lovers = new Set(game.lovers || []);
 		const relationshipLabel = game.lovers.length > 2 ? '· en trouple' : '· en couple';

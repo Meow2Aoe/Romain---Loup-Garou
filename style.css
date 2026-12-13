@@ -262,3 +262,7 @@ textarea:focus { border-color: var(--moss); box-shadow: 0 0 0 2px var(--moss-glo
 }
 .sandbox-seats .debug-player { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
 .debug-lobby h3 { margin: 6px 0 0; }
+.vote-board { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.vote-board h3, .vote-board p { margin: 0; }
+.vote-line { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.vote-count { color: var(--muted); font-size: 13px; margin-left: 6px; }
