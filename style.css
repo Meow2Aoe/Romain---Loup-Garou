@@ -123,6 +123,7 @@ select option { background: var(--panel); color: var(--ink); }
 .presence-list { display: grid; }
 .presence-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
 .presence-row:last-child { border-bottom: 0; }
+.presence-row .btn { flex-shrink: 0; overflow-wrap: normal; white-space: nowrap; }
 .presence-status { display: inline-flex; align-items: center; gap: 6px; color: var(--moss); font-size: 12px; white-space: nowrap; }
 .presence-status::before { width: 7px; height: 7px; border-radius: 50%; background: var(--moss); content: ""; }
 .presence-status.offline { color: var(--muted); }
