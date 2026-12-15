@@ -1444,18 +1444,11 @@ function renderBoot() {
 function renderAuth() {
 	const tabs = `<div class="auth-tabs"><button class="auth-tab ${authMode === 'login' ? 'active' : ''}" onclick="authMode='login';render()">Connexion</button><button class="auth-tab ${authMode === 'register' ? 'active' : ''}" onclick="authMode='register';render()">Créer un compte</button></div>`;
 	const flash = esc(authFlash);
-	let form;
-	if (authMode === 'reset') {
-		form = `<div class="eyebrow">Mot de passe oublié</div><h2>Demande à l’administrateur</h2>
-			<p class="muted">Seul l’administrateur peut réinitialiser un mot de passe. Il te donnera un mot de passe temporaire de 8 caractères : connecte-toi avec ton identifiant et ce mot de passe, puis choisis-en un nouveau.</p>
-			<button class="btn btn-primary full" onclick="authMode='login';authFlash='';render()">Retour à la connexion</button>`;
-	} else {
-		form = `${tabs}<form class="form-grid" onsubmit="${authMode === 'login' ? 'login' : 'register'}(event)">
+	const form = `${tabs}<form class="form-grid" onsubmit="${authMode === 'login' ? 'login' : 'register'}(event)">
 				<div><label for="username">Identifiant</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="18"></div>
 				<div><label for="password">Mot de passe</label><input id="password" name="password" type="password" autocomplete="${authMode === 'login' ? 'current-password' : 'new-password'}" required minlength="6"></div>
 				<p class="error" id="form-error">${flash}</p><button class="btn btn-primary full" type="submit">${authMode === 'login' ? 'Entrer dans le village' : 'Créer mon compte'}</button>
-			</form>${authMode === 'login' ? '<button class="link-button" onclick="authMode=\'reset\';authFlash=\'\';render()">Mot de passe oublié ?</button>' : ''}`;
-	}
+			</form>`;
 	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel">${form}</section></div>`;
 }
 function renderLobby() {
