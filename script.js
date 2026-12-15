@@ -38,7 +38,7 @@ const ROLE_INFO = {
 	'Usurpateur': 'Il gagne seul. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour. Il voit le rôle de chacun dans sa liste, mais chaque rôle a une chance sur quatre d’être un faux.',
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
-	'Joker': 'Il gagne avec les Phantom Thieve. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. La 2e nuit, les Phantom Thieve enfin réunis peuvent forcer quelqu’un à révéler son rôle au jour. Ensuite, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
+	'Joker': 'Il gagne avec les Phantom Thieves. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. La 2e nuit, les Phantom Thieves enfin réunis peuvent forcer quelqu’un à révéler son rôle au jour. Ensuite, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
 };
 const ROLE_CATEGORIES = {
@@ -59,14 +59,14 @@ const WOLF_SEER = 'Loup-garou voyante';
 const PACK_ROLES = ['Loup-garou', "L'infect père des loups", 'Grand méchant loup'];
 const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER];
 const JOKER = 'Joker';
-const JOKER_CLAN = 'Phantom Thieve';
+const JOKER_CLAN = 'Phantom Thieves';
 const NIGHT_ORDER = [
 	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour : la partie applique son pouvoir automatiquement. Attention : chaque rôle affiché a une chance sur quatre d’être faux.' },
 	{ role: 'Cupidon', firstNight: true, prompt: 'Désigne deux joueurs qui seront amoureux.' },
 	{ role: 'Tripidon', firstNight: true, prompt: 'Désigne trois joueurs qui formeront un trouple.' },
 	{ role: 'Amoureux', firstNight: true, gmOnly: true, when: game => game.players.some(player => isAlive(player) && ['Cupidon', 'Tripidon'].includes(game.assignments[player])), prompt: 'Les amoureux se réveillent et se reconnaissent. Le MJ confirme quand c’est fait.' },
 	{ role: JOKER, when: game => game.round <= 2 && (game.joker?.recruits || []).length < 2, prompt: 'Choisis une personne qui rejoint ton camp. Tu recrutes une personne la 1re nuit, puis la seconde la 2e nuit.' },
-	{ role: JOKER_CLAN, when: game => game.round >= 2, present: game => jokerClan(game).some(isAlive), prompt: 'Les Phantom Thieve se réveillent ensemble.' },
+	{ role: JOKER_CLAN, when: game => game.round >= 2, present: game => jokerClan(game).some(isAlive), prompt: 'Les Phantom Thieves se réveillent ensemble.' },
 	{ role: 'Goblin', gmOnly: true, prompt: 'Choisis la personne dont tu mangeras la nourriture en présentiel.' },
 	{ role: 'Chaise longue', gmOnly: true, prompt: 'La Chaise longue change de place en présentiel avec une autre personne. Le MJ confirme le déplacement.' },
 	{ role: 'Voyante', prompt: 'Choisis un joueur dont tu veux voir le rôle.' },
@@ -726,8 +726,8 @@ function showPlayerInfo(name) {
 	const facts = [`Rôle : ${role}`, `État : ${isAlive(name) ? 'En vie' : 'Éliminé(e)'}`];
 	if (game.mayor === name) facts.push('Maire du village');
 	if (game.votes[name]) facts.push(`Vote actuel : ${game.votes[name]}`);
-	if (jokerClan(game).includes(name)) facts.push(role === JOKER ? 'Chef des Phantom Thieve' : 'Recruté(e) dans les Phantom Thieve');
-	if (jokerShield(game) === name) facts.push('Protégé(e) par les Phantom Thieve cette nuit');
+	if (jokerClan(game).includes(name)) facts.push(role === JOKER ? 'Chef des Phantom Thieves' : 'Recruté(e) dans les Phantom Thieves');
+	if (jokerShield(game) === name) facts.push('Protégé(e) par les Phantom Thieves cette nuit');
 	if (game.lovers.includes(name)) facts.push(`Amoureux(se) de : ${game.lovers.filter(player => player !== name).join(', ')}`);
 	const actions = [];
 	const wolfTarget = game.actions.Loups?.target || game.actions['Loup-garou']?.target;
@@ -942,10 +942,10 @@ function stagePanel() {
 		const clan = jokerClan(game);
 		const copier = jokerCopier(game);
 		const team = jokerNightTeam(game);
-		const members = `<p class="muted">Phantom Thieve : <strong>${clan.map(name => `${esc(name)}${isAlive(name) ? '' : ' (mort)'}`).join(', ')}</strong>${copier && !clan.includes(copier) ? `, rejoints cette nuit par <strong>${esc(copier)}</strong> (Usurpateur)` : ''}.</p>`;
+		const members = `<p class="muted">Phantom Thieves : <strong>${clan.map(name => `${esc(name)}${isAlive(name) ? '' : ' (mort)'}`).join(', ')}</strong>${copier && !clan.includes(copier) ? `, rejoints cette nuit par <strong>${esc(copier)}</strong> (Usurpateur)` : ''}.</p>`;
 		if (game.round === 2) {
 			const options = game.players.filter(name => isAlive(name) && !team.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-			action = `<div class="form-grid">${members}<p class="notice">Les Phantom Thieve sont enfin réunis : ils peuvent forcer quelqu’un à révéler son rôle au village pendant le jour.</p>${selectTarget('night-target', 'Personne forcée de révéler son rôle', `<option value="">Ne forcer personne</option>${options}`)}<button class="btn" onclick="nightAction(JOKER_CLAN)">Confirmer</button></div>`;
+			action = `<div class="form-grid">${members}<p class="notice">Les Phantom Thieves sont enfin réunis : ils peuvent forcer quelqu’un à révéler son rôle au village pendant le jour.</p>${selectTarget('night-target', 'Personne forcée de révéler son rôle', `<option value="">Ne forcer personne</option>${options}`)}<button class="btn" onclick="nightAction(JOKER_CLAN)">Confirmer</button></div>`;
 		} else {
 			const last = game.joker?.protectedLast || null;
 			const options = team.filter(name => isAlive(name) && name !== last).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
@@ -1075,11 +1075,11 @@ function nightAction(role, decision = null) {
 		const clan = jokerNightTeam(game);
 		if (!isObj(game.joker)) game.joker = {};
 		if (game.round === 2) {
-			if (target && (!isAlive(target) || clan.includes(target))) return toast('Choisis une personne hors des Phantom Thieve.');
+			if (target && (!isAlive(target) || clan.includes(target))) return toast('Choisis une personne hors des Phantom Thieves.');
 			game.actions[role] = { reveal: target };
 		} else {
-			if (target && (!isAlive(target) || !clan.includes(target))) return toast('Les Phantom Thieve ne peuvent protéger que l’un des leurs.');
-			if (target && target === game.joker.protectedLast) return toast('Les Phantom Thieve ne peuvent pas protéger deux nuits de suite la même personne.');
+			if (target && (!isAlive(target) || !clan.includes(target))) return toast('Les Phantom Thieves ne peuvent protéger que l’un des leurs.');
+			if (target && target === game.joker.protectedLast) return toast('Les Phantom Thieves ne peuvent pas protéger deux nuits de suite la même personne.');
 			game.actions[role] = { protect: target };
 			game.joker.shield = target ? { target, round: game.round } : null;
 		}
@@ -1144,7 +1144,7 @@ function nightAction(role, decision = null) {
 }
 function usurperCopyNote(copied) {
 	if (USURP_TURN_ROLES.includes(copied)) return `Tu as un tour en plus cette nuit, juste après celui du rôle copié${PACK_ROLES.includes(copied) ? ', et tu votes aussi avec les loups garous' : ''}. S’il ne reste plus de pouvoir à utiliser, ton tour est vide.`;
-	if (copied === JOKER) return 'Tu découvres les Phantom Thieve et, à partir de la 2e nuit, tu te réveilles avec eux : tu peux choisir leur action et même être protégé cette nuit. Tu ne gagnes pas avec eux.';
+	if (copied === JOKER) return 'Tu découvres les Phantom Thieves et, à partir de la 2e nuit, tu te réveilles avec eux : tu peux choisir leur action et même être protégé cette nuit. Tu ne gagnes pas avec eux.';
 	if (USURP_REVEAL_ROLES.includes(copied)) return 'Ce rôle sera révélé à tout le village au lever du jour.';
 	if (PACK_ROLES.includes(copied)) return 'Tu te réveilles avec la meute et tu peux choisir la victime.';
 	if (copied === 'Chasseur') return 'Si tu meurs avant la prochaine nuit, tu pourras tirer sur quelqu’un.';
@@ -1307,7 +1307,7 @@ function finishNight() {
 	}
 	const forced = game.actions[JOKER_CLAN]?.reveal;
 	if (forced && game.players.includes(forced)) {
-		game.history.unshift(`Les Phantom Thieve forcent ${forced} à révéler son rôle : ${forced} est ${game.assignments[forced] || 'sans rôle'}.`);
+		game.history.unshift(`Les Phantom Thieves forcent ${forced} à révéler son rôle : ${forced} est ${game.assignments[forced] || 'sans rôle'}.`);
 	}
 	deaths.forEach(name => applyRoleDeathEffects(game, name));
 	game.pendingHunter = deaths.find(name => isHunter(game, name)) || game.pendingHunter || null;
@@ -1443,7 +1443,7 @@ function checkWinner() {
 	const clanAlive = alive.filter(name => clan.includes(name));
 	if (alive.length && clanAlive.length === alive.length) {
 		game.phase = 'ended'; game.status = 'ended';
-		game.history.unshift(`Les Phantom Thieve (${clanAlive.join(', ')}) ont gagné : ils sont les derniers survivants !`);
+		game.history.unshift(`Les Phantom Thieves (${clanAlive.join(', ')}) ont gagné : ils sont les derniers survivants !`);
 		save(); render(); return true;
 	}
 	const usurpers = alive.filter(name => game.assignments[name] === 'Usurpateur' && !clan.includes(name));
@@ -1563,7 +1563,7 @@ function renderGame() {
 	const clan = jokerClan(game);
 	const shielded = jokerShield(game);
 	const inClan = clan.includes(data.currentUser);
-	const jokerNote = inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieve' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieve' : 'Phantom Thieve découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '';
+	const jokerNote = inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieves' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieves' : 'Phantom Thieves découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '';
 	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
 	const silenceNote = game.silenced && (canManage() || game.silenced === data.currentUser) ? `<p class="notice">${game.silenced === data.currentUser ? 'Le Dormeur t’a empêché de parler' : `${esc(game.silenced)} ne peut pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
