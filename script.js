@@ -38,6 +38,7 @@ const ROLE_INFO = {
 	'Usurpateur': 'Il gagne seul. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour. Il voit le rôle de chacun dans sa liste, mais chaque rôle a une chance sur quatre d’être un faux.',
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
+	'Joker': 'Il gagne avec son clan. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. La 2e nuit, le clan enfin réuni peut forcer quelqu’un à révéler son rôle au jour. Ensuite, chaque nuit, le clan protège un des siens pendant un tour (jamais deux fois de suite le même).',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
 };
 const ROLE_CATEGORIES = {
@@ -50,18 +51,22 @@ const ROLE_CATEGORIES = {
 	Custom: [
 		{ name: 'Village', roles: ['Dormeur', 'Tripidon', 'Voyeur', 'Goblin', 'Doduick', 'Chaise longue'] },
 		{ name: 'Loups-garous', roles: ['Loup-garou voyante'] },
-		{ name: 'Solitaires', roles: ['Usurpateur'] }
+		{ name: 'Solitaires', roles: ['Usurpateur', 'Joker'] }
 	]
 };
 const INFECT_ROLE = "L'infect père des loups";
 const WOLF_SEER = 'Loup-garou voyante';
 const PACK_ROLES = ['Loup-garou', "L'infect père des loups", 'Grand méchant loup'];
 const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER];
+const JOKER = 'Joker';
+const JOKER_CLAN = 'Clan du Joker';
 const NIGHT_ORDER = [
 	{ role: 'Usurpateur', prompt: 'Choisis la personne dont tu copieras le rôle pour un tour : la partie applique son pouvoir automatiquement. Attention : chaque rôle affiché a une chance sur quatre d’être faux.' },
 	{ role: 'Cupidon', firstNight: true, prompt: 'Désigne deux joueurs qui seront amoureux.' },
 	{ role: 'Tripidon', firstNight: true, prompt: 'Désigne trois joueurs qui formeront un trouple.' },
 	{ role: 'Amoureux', firstNight: true, gmOnly: true, when: game => game.players.some(player => isAlive(player) && ['Cupidon', 'Tripidon'].includes(game.assignments[player])), prompt: 'Les amoureux se réveillent et se reconnaissent. Le MJ confirme quand c’est fait.' },
+	{ role: JOKER, when: game => game.round <= 2 && (game.joker?.recruits || []).length < 2, prompt: 'Choisis une personne qui rejoint ton camp. Tu recrutes une personne la 1re nuit, puis la seconde la 2e nuit.' },
+	{ role: JOKER_CLAN, when: game => game.round >= 2, present: game => jokerClan(game).some(isAlive), prompt: 'Le clan du Joker se réveille ensemble.' },
 	{ role: 'Goblin', gmOnly: true, prompt: 'Choisis la personne dont tu mangeras la nourriture en présentiel.' },
 	{ role: 'Chaise longue', gmOnly: true, prompt: 'La Chaise longue change de place en présentiel avec une autre personne. Le MJ confirme le déplacement.' },
 	{ role: 'Voyante', prompt: 'Choisis un joueur dont tu veux voir le rôle.' },
@@ -80,11 +85,6 @@ const NIGHT_ORDER = [
 	{ role: 'Voyeur', prompt: 'Observe si la personne choisie utilise un pouvoir ou est ciblée par les loups cette nuit.' },
 	{ role: 'Doduick', gmOnly: true, prompt: 'Le joueur doit énoncer à l’oral une notion de SES. Le MJ décide s’il survit.' }
 ];
-// Pouvoir volé par l'Usurpateur (pour la nuit et le jour qui suit), appliqué par la partie elle-même :
-// - tour en plus juste après celui du rôle copié (ressources partagées : s'il reste une infection, une potion…) ;
-// - rôles d'information : le rôle copié est révélé à tout le village au lever du jour ;
-// - rôles de la meute : il se réveille et vote avec les loups ;
-// - Chasseur / Ancien : effets passifs (tir à sa mort, résiste à une attaque des loups).
 const USURP_PREFIX = 'Usurpateur:';
 const USURP_TURN_ROLES = ["L'infect père des loups", 'Grand méchant loup', 'Sorcière', 'Salvateur', 'Dormeur', 'Loup-garou blanc', 'Pyromane'];
 const USURP_REVEAL_ROLES = ['Voyante', 'Loup-garou voyante', 'Voyeur', 'Montreur d’ours'];
@@ -96,8 +96,8 @@ let fb = null;
 let uid = '';
 let booting = true;
 let bootError = '';
-let pendingClaim = null; // compte en cours de création : { kind: 'register' | 'reset', name, code?, email }
-let authFlash = ''; // message à afficher sur l'écran de connexion (ex. code de réinitialisation refusé)
+let pendingClaim = null;
+let authFlash = '';
 let bannedUids = {};
 let announcement = null;
 let resetsByName = {};
@@ -117,7 +117,7 @@ let base = null;
 let pending = [];
 let inflight = null;
 let connectionLost = false;
-let sandbox = null; // mode test de l'admin : partie fictive gardée sur cet appareil, jamais envoyée à Firebase
+let sandbox = null;
 
 function clone(value) { return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
 function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
@@ -206,9 +206,9 @@ function usernameEmail(username) {
 }
 function authMessage(error) {
 	const code = String(error?.code || '');
-	if (code.includes('email-already-in-use')) return 'Cet identifiant est déjà pris.';
-	if (/invalid-credential|wrong-password|user-not-found|invalid-login|invalid-email/.test(code)) return 'Identifiant ou mot de passe incorrect.';
-	if (code.includes('weak-password')) return 'Le mot de passe doit contenir au moins 6 caractères.';
+	if (code.includes('email-already-in-use')) return 'Cet id est déjà pris.';
+	if (/invalid-credential|wrong-password|user-not-found|invalid-login|invalid-email/.test(code)) return 'id ou mdp incorrect.';
+	if (code.includes('weak-password')) return 'mdp au moins 6 caractères.';
 	if (code.includes('too-many-requests')) return 'Trop d’essais. Réessaie dans quelques minutes.';
 	if (code.includes('network-request-failed')) return 'Impossible de joindre le serveur. Vérifie ta connexion internet.';
 	if (/operation-not-allowed|configuration-not-found/.test(code)) return 'La connexion par e-mail / mot de passe n’est pas activée dans Firebase.';
@@ -245,7 +245,6 @@ function listen(path, callback) {
 	}));
 }
 function stopListening() { listeners.forEach(stop => stop()); listeners = []; }
-// Écoute un chemin facultatif : si les règles Firebase ne l'autorisent pas (règles pas encore publiées), on l'ignore.
 function listenSoft(path, callback) {
 	listeners.push(fb.onValue(dbRef(path), snapshot => callback(snapshot.val()), () => callback(null)));
 }
@@ -253,7 +252,6 @@ async function readSoft(path) {
 	try { return (await fb.get(dbRef(path))).val(); } catch (_) { return null; }
 }
 function isAdminName(name) { return String(name || '').toLowerCase() === ADMIN_USERNAME.toLowerCase(); }
-// Crée le profil d'un compte qui vient d'être créé (inscription ou réinitialisation de mot de passe), en une seule écriture.
 async function claimProfile(account, claim) {
 	const lower = claim.name.toLowerCase();
 	let name = claim.name;
@@ -435,19 +433,26 @@ function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ 
 function jsArg(value) { return esc(JSON.stringify(String(value ?? ''))); }
 function user() { return data.users.find(item => item.username === data.currentUser) || null; }
 function isAdmin() { return !sandbox && Boolean(user()?.admin); }
-// Vrai administrateur, même pendant le mode test (où isAdmin() est faux pour jouer comme les autres).
 function realAdmin() { return Boolean(uid) && isAdminName(sandbox ? sandbox.admin : data.currentUser); }
 function isBanned() { return Boolean(uid && bannedUids[uid]) && !realAdmin(); }
-// Partie mise en pause par l'admin : seuls les admins peuvent encore agir.
 function blockedByPause() { if (!data.game?.paused || realAdmin()) return false; toast('La partie est en pause.'); return true; }
 function isGM() { return data.game?.gameMaster === data.currentUser; }
 function canManage() { return isAdmin() || isGM(); }
 function isAlive(name) { return !data.game?.dead.includes(name); }
-// Rôle copié par ce joueur s'il est l'Usurpateur et que la copie vaut encore pour ce tour (nuit + jour suivant).
 function usurperCopy(game, name) {
 	const usurp = game?.actions?.Usurpateur;
 	if (!usurp || usurp.player !== name || game.assignments[name] !== 'Usurpateur' || usurp.expiresAfterRound !== game.round) return null;
 	return usurp.copiedRole || null;
+}
+function jokerClan(game) {
+	if (!game?.players) return [];
+	const leaders = game.players.filter(name => game.assignments[name] === JOKER);
+	const recruits = (game.joker?.recruits || []).filter(name => game.players.includes(name));
+	return [...new Set([...leaders, ...recruits])];
+}
+function jokerShield(game) {
+	const shield = game?.joker?.shield;
+	return shield && shield.round === game.round ? shield.target : null;
 }
 function isHunter(game, name) { return game.assignments[name] === 'Chasseur' || usurperCopy(game, name) === 'Chasseur'; }
 function hasNightRole(role) {
@@ -456,6 +461,7 @@ function hasNightRole(role) {
 	if (!stage) return false;
 	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser)) return false;
 	if (stage.echo) return role === stage.role && game.actions.Usurpateur?.player === data.currentUser;
+	if (stage.role === JOKER_CLAN) return role === JOKER_CLAN && jokerClan(game).includes(data.currentUser);
 	const roles = stage.roles || [stage.role];
 	const copied = stage.role === 'Loups-garous' ? usurperCopy(game, data.currentUser) : null;
 	return (roles.includes(game.assignments[data.currentUser]) || Boolean(copied && roles.includes(copied))) && (role === stage.role || roles.includes(role));
@@ -498,6 +504,8 @@ function describeNightAction(role, action) {
 		case 'Goblin': return `prévoit de manger la nourriture de ${action.target} (en présentiel).`;
 		case 'Usurpateur': return `copie le rôle de ${action.target} (${action.copiedRole || 'sans rôle'}) pour un tour.`;
 		case 'Amoureux': return 'les amoureux se sont reconnus.';
+		case JOKER: return `recrute ${action.target} dans son camp.`;
+		case JOKER_CLAN: return action.reveal ? `force ${action.reveal} à révéler son rôle au jour.` : action.protect ? `protège ${action.protect} pendant un tour.` : 'n’utilise pas son pouvoir.';
 		case 'Chaise longue': return `a changé de place${action.target ? ` avec ${action.target}` : ''} (confirmé par le MJ).`;
 		case "L'infect père des loups": return action.infect ? `infecte ${action.target}.` : 'n’infecte personne.';
 		case 'Grand méchant loup': return action.target ? `choisit ${action.target} comme victime supplémentaire.` : 'ne choisit pas de victime supplémentaire.';
@@ -567,7 +575,6 @@ function randomEmail() {
 	const bytes = crypto.getRandomValues(new Uint8Array(8));
 	return `r.${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}@${EMAIL_DOMAIN}`;
 }
-// Adresse de connexion d'un identifiant : celle par défaut, ou celle notée après un renommage / une réinitialisation.
 async function loginEmail(username) {
 	const alias = await readSoft(`aliases/${username.toLowerCase()}`);
 	return typeof alias === 'string' && alias ? alias : usernameEmail(username);
@@ -582,8 +589,6 @@ async function authenticate(action, form, username, password) {
 			if (!USERNAME_PATTERN.test(username)) throw { code: 'invalid-credential' };
 			try { await fb.signInWithEmailAndPassword(fb.auth, await loginEmail(username), password); }
 			catch (error) {
-				// Mauvais mot de passe : c'est peut-être le mot de passe temporaire donné par l'administrateur.
-				// On crée alors un nouveau compte de connexion qui reprend le profil (les règles Firebase vérifient le mot de passe temporaire).
 				const temp = password.trim().toUpperCase();
 				if (!/invalid-credential|wrong-password|user-not-found|invalid-login/.test(String(error?.code)) || !TEMP_PASSWORD_PATTERN.test(temp) || !await readSoft(`usernames/${username.toLowerCase()}`)) throw error;
 				pendingClaim = { kind: 'reset', name: username, code: temp, email: randomEmail() };
@@ -594,7 +599,6 @@ async function authenticate(action, form, username, password) {
 			pendingClaim = { kind: 'register', name: username, email: usernameEmail(username) };
 			try { await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password); }
 			catch (error) {
-				// L'adresse par défaut peut être occupée par un compte renommé : on en prend une autre.
 				if (!String(error?.code).includes('email-already-in-use')) throw error;
 				pendingClaim.email = randomEmail();
 				await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password);
@@ -630,6 +634,7 @@ function leaveActiveGame(name) {
 	}
 	game.dead = game.dead.filter(player => player !== name);
 	game.lovers = game.lovers.filter(player => player !== name);
+	if (Array.isArray(game.joker?.recruits)) game.joker.recruits = game.joker.recruits.filter(player => player !== name);
 	if (game.mayor === name) game.mayor = null;
 	if (game.pendingHunter === name) game.pendingHunter = null;
 	if (game.pendingMayor === name) game.pendingMayor = null;
@@ -713,6 +718,8 @@ function showPlayerInfo(name) {
 	const facts = [`Rôle : ${role}`, `État : ${isAlive(name) ? 'En vie' : 'Éliminé(e)'}`];
 	if (game.mayor === name) facts.push('Maire du village');
 	if (game.votes[name]) facts.push(`Vote actuel : ${game.votes[name]}`);
+	if (jokerClan(game).includes(name)) facts.push(role === JOKER ? 'Chef du clan du Joker' : 'Recruté(e) dans le clan du Joker');
+	if (jokerShield(game) === name) facts.push('Protégé(e) par le clan du Joker pour ce tour');
 	if (game.lovers.includes(name)) facts.push(`Amoureux(se) de : ${game.lovers.filter(player => player !== name).join(', ')}`);
 	const actions = [];
 	const wolfTarget = game.actions.Loups?.target || game.actions['Loup-garou']?.target;
@@ -824,8 +831,6 @@ function castVote(kind, name) {
 	recordAudit(`Vote pour ${name} (${kind === 'mayor' ? 'élection du maire' : 'vote du village'}).`);
 	save(); render();
 }
-// Votes du tour en cours, visibles par tout le monde (élection du maire et vote du village).
-// Les votes sont remis à zéro à chaque nouveau vote : seuls ceux de ce tour apparaissent.
 function tieBreakPanel() {
 	const game = data.game;
 	const tied = game.tieBreak.filter(isAlive);
@@ -861,6 +866,7 @@ function resolveElection() {
 }
 function stageIsPresent(game, stage) {
 	if (stage.when && !stage.when(game)) return false;
+	if (stage.present) return stage.present(game);
 	if (stage.role === 'Amoureux') return true;
 	const assignedRoles = stage.roles || [stage.role];
 	return game.players.some(player => isAlive(player) && assignedRoles.includes(game.assignments[player]));
@@ -880,7 +886,6 @@ function currentStages() {
 	if (Array.isArray(game.nightStages)) return game.nightStages.map(stageFor).filter(Boolean);
 	return getNightStages(game);
 }
-// Place le tour volé juste après celui du rôle copié (ou là où il aurait été s'il est absent).
 function insertUsurperStage(game, copied) {
 	if (!Array.isArray(game.nightStages)) game.nightStages = currentStages().map(stage => stage.role);
 	const order = role => NIGHT_ORDER.findIndex(stage => stage.role === (role.startsWith(USURP_PREFIX) ? role.slice(USURP_PREFIX.length) : role));
@@ -916,11 +921,26 @@ function stagePanel() {
 		const usurperLabel = name => {
 			const truth = game.assignments[name] || 'Sans rôle';
 			const shown = usurperShownRole(game, name);
-			// Le MJ voit le vrai rôle et ce qui est montré à l'Usurpateur ; l'Usurpateur ne voit que le rôle affiché.
 			return canManage() ? ` · ${truth}${shown !== truth ? ` (montré : ${shown})` : ''}` : ` · ${shown}`;
 		};
 		const options = game.players.filter(name => isAlive(name) && name !== prior && !(stage.role === 'Usurpateur' && game.assignments[name] === 'Usurpateur' && name === data.currentUser)).map(name => `<option value="${esc(name)}">${esc(name)}${stage.role === 'Usurpateur' ? esc(usurperLabel(name)) : ''}</option>`).join('');
 		action = `<div class="form-grid">${selectTarget('night-target', labels[stage.role], options)}<button class="btn" onclick="nightAction(${jsArg(stage.role)})">Confirmer</button></div>${stage.role === 'Goblin' ? '<p class="player-meta">À réaliser hors du site, en présentiel.</p>' : ''}`;
+	} else if (stage.role === JOKER) {
+		const clan = jokerClan(game);
+		const options = game.players.filter(name => isAlive(name) && !clan.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+		const recruits = (game.joker?.recruits || []).filter(name => game.players.includes(name));
+		action = `<div class="form-grid">${recruits.length ? `<p class="muted">Déjà dans ton camp : <strong>${recruits.map(esc).join(', ')}</strong>.</p>` : ''}${selectTarget('night-target', 'Personne qui rejoint ton camp', options)}<button class="btn" onclick="nightAction(JOKER)">Recruter</button></div>`;
+	} else if (stage.role === JOKER_CLAN) {
+		const clan = jokerClan(game);
+		const members = `<p class="muted">Membres du clan : <strong>${clan.map(name => `${esc(name)}${isAlive(name) ? '' : ' (mort)'}`).join(', ')}</strong>.</p>`;
+		if (game.round === 2) {
+			const options = game.players.filter(name => isAlive(name) && !clan.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+			action = `<div class="form-grid">${members}<p class="notice">Le clan est enfin réuni : il peut forcer quelqu’un à révéler son rôle au village pendant le jour.</p>${selectTarget('night-target', 'Personne forcée de révéler son rôle', `<option value="">Ne forcer personne</option>${options}`)}<button class="btn" onclick="nightAction(JOKER_CLAN)">Confirmer</button></div>`;
+		} else {
+			const last = game.joker?.protectedLast || null;
+			const options = clan.filter(name => isAlive(name) && name !== last).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+			action = `<div class="form-grid">${members}<p class="notice">Protégez un membre du clan pendant un tour (cette nuit et le jour qui suit).${last ? ` ${esc(last)} a été protégé(e) au dernier tour et ne peut pas l’être de nouveau.` : ''}</p>${selectTarget('night-target', 'Membre à protéger', `<option value="">Ne protéger personne</option>${options}`)}<button class="btn" onclick="nightAction(JOKER_CLAN)">Protéger</button></div>`;
+		}
 	} else if (stage.role === 'Amoureux') {
 		const lovers = (game.lovers || []).filter(name => game.players.includes(name));
 		action = `<p class="notice">${lovers.length > 1 ? `Les amoureux (${lovers.map(esc).join(', ')}) se reconnaissent.` : 'Aucun couple n’a été formé cette nuit.'}</p><button class="btn btn-primary" onclick="nightAction('Amoureux')">Les amoureux se sont reconnus</button>`;
@@ -1030,6 +1050,29 @@ function nightAction(role, decision = null) {
 		game.actions[role] = { player: data.currentUser, target, copiedRole, expiresAfterRound: game.round };
 		game.history.unshift('L’Usurpateur a volé un vêtement.');
 		if (USURP_TURN_ROLES.includes(copiedRole)) insertUsurperStage(game, copiedRole);
+	} else if (role === JOKER) {
+		const target = document.getElementById('night-target').value;
+		const clan = jokerClan(game);
+		if (!target || !isAlive(target) || clan.includes(target)) return toast('Choisis une personne qui n’est pas déjà dans ton camp.');
+		if (!isObj(game.joker)) game.joker = {};
+		if (!Array.isArray(game.joker.recruits)) game.joker.recruits = [];
+		if (game.joker.recruits.length >= 2) return toast('Ton camp est déjà complet.');
+		game.joker.recruits.push(target);
+		game.actions[role] = { target };
+		toast(`${target} rejoint ton camp.`);
+	} else if (role === JOKER_CLAN) {
+		const target = document.getElementById('night-target').value || null;
+		const clan = jokerClan(game);
+		if (!isObj(game.joker)) game.joker = {};
+		if (game.round === 2) {
+			if (target && (!isAlive(target) || clan.includes(target))) return toast('Choisis une personne hors du clan.');
+			game.actions[role] = { reveal: target };
+		} else {
+			if (target && (!isAlive(target) || !clan.includes(target))) return toast('Le clan ne peut protéger que l’un des siens.');
+			if (target && target === game.joker.protectedLast) return toast('Le clan ne peut pas protéger deux fois de suite la même personne.');
+			game.actions[role] = { protect: target };
+			game.joker.shield = target ? { target, round: game.round } : null;
+		}
 	} else if (role === 'Doduick') {
 		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
 		if (!player || !decision) return toast('Le MJ doit décider si Doduick survit.');
@@ -1089,9 +1132,8 @@ function nightAction(role, decision = null) {
 	game.stage++;
 	save(); render();
 }
-// ----- Pouvoir volé par l'Usurpateur -----
 function usurperCopyNote(copied) {
-	if (USURP_TURN_ROLES.includes(copied)) return `Tu as un tour en plus cette nuit, juste après celui du rôle copié${PACK_ROLES.includes(copied) ? ', et tu votes aussi avec la meute' : ''}. S’il ne reste plus de pouvoir à utiliser, ton tour est vide.`;
+	if (USURP_TURN_ROLES.includes(copied)) return `Tu as un tour en plus cette nuit, juste après celui du rôle copié${PACK_ROLES.includes(copied) ? ', et tu votes aussi avec les loups garous' : ''}. S’il ne reste plus de pouvoir à utiliser, ton tour est vide.`;
 	if (USURP_REVEAL_ROLES.includes(copied)) return 'Ce rôle sera révélé à tout le village au lever du jour.';
 	if (PACK_ROLES.includes(copied)) return 'Tu te réveilles avec la meute et tu peux choisir la victime.';
 	if (copied === 'Chasseur') return 'Si tu meurs avant la prochaine nuit, tu pourras tirer sur quelqu’un.';
@@ -1184,7 +1226,7 @@ function playerUsedNightPower(game, player) {
 	const actionKey = {
 		Cupidon: 'Cupidon', Tripidon: 'Tripidon', 'Chien-loup': 'Chien-loup', 'Enfant sauvage': 'Enfant sauvage',
 		Salvateur: 'Salvateur', 'Montreur d’ours': 'Montreur d’ours', Dormeur: 'Dormeur', Voyeur: 'Voyeur',
-		Goblin: 'Goblin', Usurpateur: 'Usurpateur', Doduick: 'Doduick', Voyante: 'Voyante', 'Chaise longue': 'Chaise longue', 'Loup-garou voyante': 'Loup-garou voyante',
+		Goblin: 'Goblin', Usurpateur: 'Usurpateur', Joker: JOKER, Doduick: 'Doduick', Voyante: 'Voyante', 'Chaise longue': 'Chaise longue', 'Loup-garou voyante': 'Loup-garou voyante',
 		'Loup-garou': 'Loups', "L'infect père des loups": 'Loups', 'Grand méchant loup': 'Loups',
 		'Loup-garou blanc': 'Loup-garou blanc', Pyromane: 'Pyromane', Sorcière: 'Sorcière'
 	}[role];
@@ -1214,7 +1256,7 @@ function finishNight() {
 	const stolen = role => game.actions[USURP_PREFIX + role];
 	const wolfAction = game.actions.Loups || game.actions['Loup-garou'];
 	const witchAction = game.actions.Sorcière;
-	const protectedTargets = new Set([game.actions.Salvateur?.target, stolen('Salvateur')?.target].filter(Boolean));
+	const protectedTargets = new Set([game.actions.Salvateur?.target, stolen('Salvateur')?.target, jokerShield(game)].filter(Boolean));
 	const protectedTarget = game.actions.Salvateur?.target;
 	const wolfTarget = wolfAction?.target;
 	const infectAction = game.actions[INFECT_ROLE];
@@ -1222,7 +1264,7 @@ function finishNight() {
 	const extraTarget = game.actions['Grand méchant loup'] ? game.actions['Grand méchant loup'].target : wolfAction?.extraTarget;
 	const infected = Boolean(infectChosen && wolfTarget && !game.infectionUsed && !wolfAction.saved && !protectedTargets.has(wolfTarget));
 	const addWolfVictim = target => {
-		if (usurperCopy(game, target) === 'Ancien') return; // l'Usurpateur qui a copié l'Ancien résiste cette nuit
+		if (usurperCopy(game, target) === 'Ancien') return;
 		if (game.assignments[target] === 'Ancien' && !game.ancientSaved) game.ancientSaved = true;
 		else killed.add(target);
 	};
@@ -1245,11 +1287,16 @@ function finishNight() {
 	if (game.actions.Doduick && !game.actions.Doduick.survives) killed.add(game.actions.Doduick.player);
 	protectedTargets.forEach(name => killed.delete(name));
 	game.protectedLastRound = protectedTarget || null;
+	if (isObj(game.joker)) game.joker.protectedLast = game.actions[JOKER_CLAN]?.protect || null;
 	const deaths = [...killed].filter(name => !game.dead.includes(name));
 	game.dead = [...new Set([...game.dead, ...deaths])];
 	game.history.unshift(deaths.length ? `À l’aube, ${deaths.join(' et ')} ${deaths.length > 1 ? 'sont retrouvés morts' : 'est retrouvé(e) mort(e)'}.` : 'À l’aube, le village découvre que personne n’est mort cette nuit.');
 	if (usurp?.target && USURP_REVEAL_ROLES.includes(usurp.copiedRole)) {
 		game.history.unshift(`L’Usurpateur a volé le pouvoir de ${usurp.target} : tout le village apprend que ${usurp.target} est ${usurp.copiedRole}.`);
+	}
+	const forced = game.actions[JOKER_CLAN]?.reveal;
+	if (forced && game.players.includes(forced)) {
+		game.history.unshift(`Le clan du Joker force ${forced} à révéler son rôle : ${forced} est ${game.assignments[forced] || 'sans rôle'}.`);
 	}
 	deaths.forEach(name => applyRoleDeathEffects(game, name));
 	game.pendingHunter = deaths.find(name => isHunter(game, name)) || game.pendingHunter || null;
@@ -1285,7 +1332,6 @@ function resolveDayVote() {
 	if (!tally.length) return toast('Aucun vote enregistré.');
 	const tied = tally.filter(([, count]) => count === tally[0][1]).map(([name]) => name);
 	if (tied.length > 1) {
-		// Égalité : le maire (s'il est encore en vie) choisit qui est éliminé parmi les ex æquo.
 		if (game.mayor && game.players.includes(game.mayor) && isAlive(game.mayor)) {
 			game.tieBreak = tied;
 			game.history.unshift(`Égalité entre ${tied.join(', ')}. Le maire ${game.mayor} doit départager.`);
@@ -1305,10 +1351,13 @@ function mayorBreakTie(target) {
 	recordAudit(`${byMayor ? 'Le maire' : 'Le MJ, pour le maire,'} départage l’égalité : ${target}.`);
 	villageEliminates(target, `Le maire ${game.mayor} tranche l’égalité : ${target} est éliminé(e). Son rôle était ${game.assignments[target]}.`);
 }
-// Élimination décidée par le village (vote, ou départage du maire), puis suite de la partie.
 function villageEliminates(victim, message) {
 	const game = data.game;
 	game.tieBreak = null;
+	if (jokerShield(game) === victim) {
+		game.history.unshift(`${victim} devait être éliminé(e), mais le clan du Joker le/la protège pendant ce tour : personne n’est éliminé.`);
+		return endDayVote();
+	}
 	game.dead.push(victim);
 	game.history.unshift(message);
 	applyRoleDeathEffects(game, victim);
@@ -1329,14 +1378,14 @@ function endDayVote() {
 function hunterShot(target) {
 	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage()) || blockedByPause()) return;
 	data.game.pendingHunter = null;
-	if (target && isAlive(target)) {
+	if (target && isAlive(target) && jokerShield(data.game) === target) {
+		data.game.history.unshift(`Le dernier tir du chasseur vise ${target}, protégé(e) par le clan du Joker : le tir échoue.`);
+	} else if (target && isAlive(target)) {
 		data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
 		if (isHunter(data.game, target) && !data.game.pendingHunter) data.game.pendingHunter = target;
 	}
 	resumeAfterDeath();
 }
-// Suite de la partie après des morts : on attend d'abord le tir du Chasseur, puis la victoire éventuelle,
-// puis la succession du maire, avant de passer au jour (morts de la nuit) ou à la nuit (morts du vote).
 function resumeAfterDeath() {
 	const game = data.game;
 	if (game.pendingHunter) { save(); render(); return; }
@@ -1364,8 +1413,6 @@ function chooseMayorSuccessor(target) {
 	recordAudit(`${data.currentUser === previous ? 'Le maire mort' : 'Le MJ, pour le maire mort,'} désigne ${target} comme successeur.`);
 	resumeAfterDeath();
 }
-// Rôle montré à l'Usurpateur pour un joueur : trois fois sur quatre le vrai, sinon un faux pris dans la composition.
-// Le tirage dépend de la partie, de la nuit et du joueur : il reste le même à chaque affichage de la nuit.
 function usurperShownRole(game, name) {
 	const truth = game.assignments[name] || 'Sans rôle';
 	let hash = 2166136261;
@@ -1380,22 +1427,27 @@ function checkWinner() {
 	const game = data.game;
 	const alive = game.players.filter(isAlive);
 	const wolfRoles = WOLF_CAMP;
-	const wolves = alive.filter(name => wolfRoles.includes(game.assignments[name])).length;
+	const wolves = alive.filter(name => wolfRoles.includes(game.assignments[name]) && !jokerClan(game).includes(name)).length;
 	const lovers = game.lovers || [];
 	if (alive.length && lovers.length > 1 && alive.every(name => lovers.includes(name))) {
 		game.phase = 'ended'; game.status = 'ended';
 		game.history.unshift(lovers.length > 2 ? 'Le trouple a gagné : ils sont les derniers survivants !' : 'Les amoureux ont gagné : ils sont les derniers survivants !');
 		save(); render(); return true;
 	}
-	// L'Usurpateur joue pour lui seul : il gagne s'il est le dernier survivant, et le village
-	// ne gagne pas tant qu'il est en vie.
-	const usurpers = alive.filter(name => game.assignments[name] === 'Usurpateur');
+	const clan = jokerClan(game);
+	const clanAlive = alive.filter(name => clan.includes(name));
+	if (alive.length && clanAlive.length === alive.length) {
+		game.phase = 'ended'; game.status = 'ended';
+		game.history.unshift(`Le clan du Joker (${clanAlive.join(', ')}) a gagné : ils sont les derniers survivants !`);
+		save(); render(); return true;
+	}
+	const usurpers = alive.filter(name => game.assignments[name] === 'Usurpateur' && !clan.includes(name));
 	if (alive.length && usurpers.length === alive.length) {
 		game.phase = 'ended'; game.status = 'ended';
 		game.history.unshift(`L’Usurpateur ${usurpers.join(', ')} a gagné : il est le dernier survivant !`);
 		save(); render(); return true;
 	}
-	if (wolves === 0 && usurpers.length) return false;
+	if (wolves === 0 && (usurpers.length || clanAlive.length)) return false;
 	if (wolves === 0 || wolves >= alive.length - wolves) {
 		game.phase = 'ended'; game.status = 'ended';
 		game.history.unshift(wolves === 0 ? 'Les villageois ont gagné !' : 'Les loups-garous ont gagné !');
@@ -1418,7 +1470,7 @@ function restartGame() {
 	game.actions = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
 	game.lovers = []; game.potions = { save: true, kill: true }; game.nightStages = [];
 	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.doused = []; game.protectedLastRound = null;
-	game.ancientSaved = false; game.infectionUsed = false;
+	game.ancientSaved = false; game.infectionUsed = false; game.joker = null;
 	save(); render(); toast('La partie est prête à être relancée.');
 }
 function showGameHistory() {
@@ -1503,7 +1555,10 @@ function renderGame() {
 	const voyantResult = ownRole === 'Voyante' ? game.actions.Voyante : ownRole === WOLF_SEER && game.actions[WOLF_SEER]?.target ? game.actions[WOLF_SEER] : null;
 	const voyeurResult = ownRole === 'Voyeur' ? game.actions.Voyeur : null;
 	const usurpation = ownRole === 'Usurpateur' ? game.actions.Usurpateur : null;
-	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}</div>` : '';
+	const clan = jokerClan(game);
+	const shielded = jokerShield(game);
+	const jokerNote = clan.includes(data.currentUser) ? `<p>${ownRole === JOKER ? 'Ton clan' : 'Tu as rejoint le camp du Joker. Ton clan'} : <strong>${clan.map(esc).join(', ')}</strong>. Vous gagnez si vous êtes les derniers survivants.${shielded ? ` ${esc(shielded)} est protégé(e) par le clan pendant ce tour.` : ''}</p>` : '';
+	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
 	const silenceNote = game.silenced && (canManage() || game.silenced === data.currentUser) ? `<p class="notice">${game.silenced === data.currentUser ? 'Le Dormeur t’a empêché de parler' : `${esc(game.silenced)} ne peut pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
 	let body = '';
@@ -1523,10 +1578,6 @@ function renderGame() {
 	const living = game.players.filter(isAlive);
 	return `<section class="panel"><div class="phase-banner"><div class="eyebrow">${game.phase === 'night' ? `Nuit ${game.round}` : game.round ? `Jour ${game.round}` : 'Début de partie'}</div><h2>${esc(phaseLabels[game.phase] || 'Partie')}</h2><p class="muted">${living.length} en vie · ${game.players.length - living.length} morts</p></div>${game.paused ? '<p class="notice pause-notice">Partie en pause : l’administrateur a suspendu le jeu. Patiente un instant.</p>' : ''}${roleCard}${silenceNote}${body}<div class="divider"></div><h3>Journal du village</h3><div class="feed">${villageHistory(game).slice(0, 5).map(line => `<div class="feed-item">${esc(line)}</div>`).join('')}</div>${canManage() ? '<button class="btn btn-small" style="margin-top:12px" onclick="showGameHistory()">Historique complet</button>' : ''}</section>`;
 }
-// ===================== MODE TEST (ADMIN) =====================
-// Partie fictive avec de faux joueurs, uniquement sur cet appareil. L'admin est le MJ et peut
-// « prendre la place » de n'importe quel joueur pour jouer son rôle. Rien n'est envoyé à Firebase :
-// la vraie partie continue de se synchroniser en arrière-plan et revient à la sortie du mode test.
 const SANDBOX_NAMES = ['Alice', 'Bastien', 'Chloé', 'Dylan', 'Emma', 'Félix', 'Gabin', 'Hugo', 'Inès', 'Jade', 'Kylian', 'Léa', 'Manon', 'Noé', 'Océane', 'Paul', 'Quentin', 'Rose', 'Sacha', 'Tom', 'Ulysse', 'Victor'];
 const SANDBOX_UNDO_LIMIT = 80;
 function sandboxEntry() {
@@ -1546,7 +1597,6 @@ function startSandbox(event) {
 	const taken = new Set(data.users.map(item => item.username.toLowerCase()));
 	const fakes = SANDBOX_NAMES.filter(name => !taken.has(name.toLowerCase()));
 	for (let index = 1; fakes.length < count; index++) if (!taken.has(`test${index}`)) fakes.push(`Test${index}`);
-	// Si l'admin joue, il prend une place de joueur et un faux joueur devient MJ.
 	const players = adminPlays ? [admin, ...fakes.slice(0, count - 1)] : fakes.slice(0, count);
 	const gm = adminPlays ? fakes[count - 1] : admin;
 	const newcomers = adminPlays ? [...players.slice(1), gm] : players;
@@ -1561,7 +1611,6 @@ function startSandbox(event) {
 	};
 	sandbox.last = clone(data.game);
 	data.currentUser = gm;
-	// Point de départ prêt à lancer : composition classique distribuée, que l'admin peut ensuite modifier librement.
 	sandboxClassicRoles();
 	sandbox.undo = []; sandbox.last = clone(data.game);
 	render(); window.scrollTo(0, 0); toast(adminPlays ? `Mode test lancé : ${gm} est le MJ, tu es joueur.` : 'Mode test lancé.');
@@ -1611,7 +1660,7 @@ function sandboxActor() {
 	if (stage.gmOnly) return { name: sandbox.gm, label: `${stage.role} (géré par le MJ)` };
 	if (stage.echo) { const thief = game.actions.Usurpateur?.player; return { name: thief && isAlive(thief) ? thief : sandbox.gm, label: `${stage.label} : ${thief || 'absent'}` }; }
 	const roles = stage.roles || [stage.role];
-	const name = game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
+	const name = stage.role === JOKER_CLAN ? jokerClan(game).find(isAlive) : game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
 	return { name: name || sandbox.gm, label: name ? `${stage.role} : ${name}` : `${stage.role} : personne en vie, le MJ peut passer` };
 }
 function sandboxGoActor() {
@@ -1632,7 +1681,6 @@ function sandboxNewFakes(count) {
 	for (let index = 1; names.length < count; index++) if (!taken.has(`test${index}`) && !names.includes(`Test${index}`)) names.push(`Test${index}`);
 	return names;
 }
-// Ajoute ou retire des faux joueurs pour que leur nombre suive la composition (l'admin garde sa place s'il joue).
 function sandboxResize(game, wanted) {
 	const count = Math.max(SANDBOX_MIN_PLAYERS, Math.min(SANDBOX_MAX_PLAYERS, wanted));
 	while (game.players.length > count) {
@@ -1650,7 +1698,6 @@ function sandboxResize(game, wanted) {
 	}
 	game.playerLimit = count;
 }
-// Applique une composition complète : { rôle: nombre }. Les rôles déjà distribués qui existent encore sont gardés.
 function sandboxApplyRoles(roles) {
 	sandboxEdit(game => {
 		if (game.status !== 'lobby') return;
@@ -1677,7 +1724,6 @@ function sandboxClassicRoles() {
 	sandboxApplyRoles(roles);
 	sandboxDealRoles();
 }
-// Composition tirée au hasard parmi tous les rôles : environ un loup pour quatre, chaque rôle spécial au plus une fois.
 function sandboxRandomRoles() {
 	const count = Math.max(SANDBOX_MIN_PLAYERS, data.game?.players.length || 8);
 	const roles = {};
@@ -1696,7 +1742,6 @@ function sandboxRandomRoles() {
 	sandboxDealRoles();
 }
 function sandboxClearRoles() { sandboxApplyRoles({}); }
-// Donne un rôle précis à un joueur. Si tous les exemplaires sont pris, il échange son rôle avec celui qui l'avait.
 function sandboxAssign(name, role) {
 	sandboxEdit(game => {
 		if (game.status !== 'lobby' || !game.players.includes(name)) return;
@@ -1834,11 +1879,6 @@ function sandboxPanel() {
 		${!tools ? '' : game?.status === 'lobby' ? `<div class="debug-lobby">${tools}</div>` : `<details class="accordion" ${sandbox.toolsOpen ? 'open' : ''} ontoggle="sandbox.toolsOpen = this.open"><summary>Outils du MJ de test</summary><div class="accordion-body">${tools}</div></details>`}
 	</section>`;
 }
-// ===================== MENU ADMINISTRATEUR =====================
-// Ouvert depuis le bouton « Admin » de la barre du haut. Trois onglets :
-// - Partie : passer n'importe quel tour, sauter de phase, déclencher des événements, modifier les joueurs.
-// - Comptes : renommer, donner un mot de passe temporaire (à changer à la connexion), bannir, supprimer.
-// - Annonce : message affiché en haut de l'écran de tout le monde.
 function adminCheck() {
 	if (realAdmin() && fb) return true;
 	toast('Réservé à l’administrateur.');
@@ -1854,7 +1894,6 @@ async function adminWrite(updates, success) {
 		return false;
 	}
 }
-// Partie réellement partagée (en mode test, data.game est la partie fictive).
 function liveGame() {
 	if (!sandbox) return data.game;
 	return sandbox.latestRaw !== undefined ? parseGame(sandbox.latestRaw) : sandbox.realGame;
@@ -1881,7 +1920,6 @@ async function adminRename(id) {
 	const oldLower = oldName.toLowerCase();
 	const newLower = next.toLowerCase();
 	if (newLower !== oldLower && await readSoft(`usernames/${newLower}`)) return toast('Cet identifiant est déjà pris.');
-	// Le compte garde son adresse de connexion : on la note sous le nouveau nom.
 	const email = await loginEmail(oldName);
 	const updates = {};
 	if (newLower !== oldLower) { updates[`usernames/${oldLower}`] = null; updates[`aliases/${oldLower}`] = null; updates[`resets/${oldLower}`] = null; }
@@ -1954,9 +1992,6 @@ function announcementBanner() {
 	if (!announcement || localStorage.getItem(ANNOUNCE_KEY) === String(announcement.at)) return '';
 	return `<div class="announce-banner" role="status"><div><div class="eyebrow">Annonce de l’administrateur</div><p>${esc(announcement.text)}</p></div><button class="btn btn-quiet btn-small" onclick="dismissAnnouncement()" aria-label="Masquer l’annonce">✕</button></div>`;
 }
-
-// --- Contrôle de la partie ---
-// En mode test, certaines fonctions du jeu exigent d'être le MJ : on joue l'action en tant que MJ fictif.
 function asManager(action) {
 	if (!sandbox) return action();
 	const viewer = data.currentUser;
@@ -2034,8 +2069,6 @@ function adminPhase(phase) {
 		if (phase === 'vote') game.history.unshift('Le vote du village est ouvert.');
 	});
 }
-// Ajoute le tour d'un rôle à la nuit en cours (même hors de son ordre habituel) et le rend actif.
-// Hors de la nuit, ouvre une nuit spéciale qui ne contient que ce tour.
 function adminTriggerStage() {
 	const role = document.getElementById('admin-stage-role')?.value;
 	const game = data.game;
@@ -2170,8 +2203,6 @@ function adminSetMaster(name) {
 	adminEdit(`Désigne ${name} comme maître du jeu.`, current => { current.gameMaster = name; current.history.unshift(`${name} devient le maître du jeu.`); });
 }
 function adminShowHistory() { asManager(() => showGameHistory()); }
-
-// --- Affichage du menu ---
 function openAdmin(tab) {
 	if (!realAdmin()) return;
 	adminState.open = true;
@@ -2266,7 +2297,6 @@ function renderAdminDialog() {
 	const body = adminState.tab === 'accounts' ? adminAccountsTab() : adminState.tab === 'announce' ? adminAnnounceTab() : adminGameTab();
 	const html = `<form method="dialog"><button class="btn btn-quiet btn-small dialog-close" aria-label="Fermer">✕</button></form><div class="eyebrow">Administration${sandbox ? ' · mode test' : ''}</div><h2>Menu admin</h2>${adminTabs()}<div class="admin-body">${body}</div>`;
 	if (html !== dialog.dataset.html) {
-		// Garde les champs en cours de saisie, le focus et le défilement pendant les mises à jour en direct.
 		const fields = [...dialog.querySelectorAll('select[id], input[id]:not([type="checkbox"]), textarea[id]')].map(field => [field.id, field.value]);
 		const active = dialog.contains(document.activeElement) ? document.activeElement : null;
 		const caret = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
