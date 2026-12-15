@@ -106,6 +106,7 @@ const adminState = { open: false, tab: 'game', lastCode: null };
 const ADMIN_UNDO_LIMIT = 60;
 const RESET_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RESET_DURATION = 24 * 60 * 60 * 1000;
+const TEMP_PASSWORD_PATTERN = new RegExp(`^[${RESET_CODE_CHARS}]{8}$`);
 let usersByUid = {};
 let presenceUids = [];
 let listeners = [];
@@ -267,7 +268,7 @@ async function claimProfile(account, claim) {
 		updates[`resetClaims/${lower}`] = { code: claim.code, uid: account.uid };
 		updates[`resets/${lower}`] = null;
 	}
-	updates[`users/${account.uid}`] = { name };
+	updates[`users/${account.uid}`] = claim.kind === 'reset' ? { name, mustChange: true } : { name };
 	await fb.update(fb.ref(fb.db), updates);
 	return name;
 }
@@ -283,12 +284,12 @@ async function openSession(account) {
 			try { name = await claimProfile(account, claim); }
 			catch (_) {
 				pendingClaim = null;
-				authFlash = claim.kind === 'reset' ? 'Code invalide ou expiré. Demande un nouveau code à l’administrateur.' : 'Cet identifiant est déjà pris.';
+				authFlash = claim.kind === 'reset' ? 'Identifiant ou mot de passe incorrect.' : 'Cet identifiant est déjà pris.';
 				uid = '';
 				await fb.deleteUser(account).catch(() => fb.signOut(fb.auth));
 				return;
 			}
-			if (claim.kind === 'reset') toast('Mot de passe réinitialisé. Bienvenue !');
+			if (claim.kind === 'reset') toast('Mot de passe temporaire accepté : choisis ton nouveau mot de passe.');
 		}
 		if (!name) throw new Error('Profil introuvable pour ce compte. Il a peut-être été supprimé par l’administrateur.');
 		data.currentUser = name;
@@ -571,7 +572,7 @@ async function loginEmail(username) {
 	const alias = await readSoft(`aliases/${username.toLowerCase()}`);
 	return typeof alias === 'string' && alias ? alias : usernameEmail(username);
 }
-async function authenticate(action, form, username, password, code = '') {
+async function authenticate(action, form, username, password) {
 	const button = form.querySelector('button[type="submit"]');
 	if (!fb) return setError(bootError || 'Connexion au serveur en cours, réessaie dans un instant.');
 	button.disabled = true;
@@ -579,7 +580,15 @@ async function authenticate(action, form, username, password, code = '') {
 	try {
 		if (action === 'login') {
 			if (!USERNAME_PATTERN.test(username)) throw { code: 'invalid-credential' };
-			await fb.signInWithEmailAndPassword(fb.auth, await loginEmail(username), password);
+			try { await fb.signInWithEmailAndPassword(fb.auth, await loginEmail(username), password); }
+			catch (error) {
+				// Mauvais mot de passe : c'est peut-être le mot de passe temporaire donné par l'administrateur.
+				// On crée alors un nouveau compte de connexion qui reprend le profil (les règles Firebase vérifient le mot de passe temporaire).
+				const temp = password.trim().toUpperCase();
+				if (!/invalid-credential|wrong-password|user-not-found|invalid-login/.test(String(error?.code)) || !TEMP_PASSWORD_PATTERN.test(temp) || !await readSoft(`usernames/${username.toLowerCase()}`)) throw error;
+				pendingClaim = { kind: 'reset', name: username, code: temp, email: randomEmail() };
+				await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, temp);
+			}
 		} else if (action === 'register') {
 			if (await readSoft(`usernames/${username.toLowerCase()}`)) throw { code: 'email-already-in-use' };
 			pendingClaim = { kind: 'register', name: username, email: usernameEmail(username) };
@@ -590,9 +599,6 @@ async function authenticate(action, form, username, password, code = '') {
 				pendingClaim.email = randomEmail();
 				await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password);
 			}
-		} else {
-			pendingClaim = { kind: 'reset', name: username, code, email: randomEmail() };
-			await fb.createUserWithEmailAndPassword(fb.auth, pendingClaim.email, password);
 		}
 	} catch (error) {
 		pendingClaim = null;
@@ -613,17 +619,6 @@ function register(event) {
 	if (!USERNAME_PATTERN.test(username)) return setError('Choisis un identifiant de 3 à 18 caractères (lettres, chiffres, _ ou -).');
 	if (password.length < 6) return setError('Le mot de passe doit contenir au moins 6 caractères.');
 	authenticate('register', event.currentTarget, username, password);
-}
-function redeemReset(event) {
-	event.preventDefault();
-	const form = new FormData(event.currentTarget);
-	const username = String(form.get('username')).trim();
-	const code = String(form.get('code')).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-	const password = String(form.get('password'));
-	if (!USERNAME_PATTERN.test(username)) return setError('Identifiant invalide.');
-	if (code.length !== 8) return setError('Le code donné par l’administrateur contient 8 caractères.');
-	if (password.length < 6) return setError('Le mot de passe doit contenir au moins 6 caractères.');
-	authenticate('reset', event.currentTarget, username, password, code);
 }
 function leaveActiveGame(name) {
 	const game = data.game;
@@ -1451,15 +1446,9 @@ function renderAuth() {
 	const flash = esc(authFlash);
 	let form;
 	if (authMode === 'reset') {
-		form = `<div class="eyebrow">Mot de passe oublié</div><h2>Nouveau mot de passe</h2>
-			<p class="muted">Demande un code à l’administrateur, puis entre-le ici avec ton identifiant pour choisir un nouveau mot de passe.</p>
-			<form class="form-grid" onsubmit="redeemReset(event)">
-				<div><label for="username">Identifiant</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="18"></div>
-				<div><label for="reset-code">Code donné par l’administrateur</label><input id="reset-code" name="code" autocomplete="one-time-code" required minlength="8" maxlength="12" autocapitalize="characters" spellcheck="false"></div>
-				<div><label for="password">Nouveau mot de passe</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="6"></div>
-				<p class="error" id="form-error">${flash}</p><button class="btn btn-primary full" type="submit">Changer mon mot de passe</button>
-			</form>
-			<button class="link-button" onclick="authMode='login';authFlash='';render()">Retour à la connexion</button>`;
+		form = `<div class="eyebrow">Mot de passe oublié</div><h2>Demande à l’administrateur</h2>
+			<p class="muted">Seul l’administrateur peut réinitialiser un mot de passe. Il te donnera un mot de passe temporaire de 8 caractères : connecte-toi avec ton identifiant et ce mot de passe, puis choisis-en un nouveau.</p>
+			<button class="btn btn-primary full" onclick="authMode='login';authFlash='';render()">Retour à la connexion</button>`;
 	} else {
 		form = `${tabs}<form class="form-grid" onsubmit="${authMode === 'login' ? 'login' : 'register'}(event)">
 				<div><label for="username">Identifiant</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="18"></div>
@@ -1855,7 +1844,7 @@ function sandboxPanel() {
 // ===================== MENU ADMINISTRATEUR =====================
 // Ouvert depuis le bouton « Admin » de la barre du haut. Trois onglets :
 // - Partie : passer n'importe quel tour, sauter de phase, déclencher des événements, modifier les joueurs.
-// - Comptes : renommer, réinitialiser un mot de passe (code à usage unique), bannir, supprimer.
+// - Comptes : renommer, donner un mot de passe temporaire (à changer à la connexion), bannir, supprimer.
 // - Annonce : message affiché en haut de l'écran de tout le monde.
 function adminCheck() {
 	if (realAdmin() && fb) return true;
@@ -1912,7 +1901,7 @@ async function adminReset(id) {
 	const account = usersByUid[id];
 	if (!adminCheck() || !account) return;
 	if (id === uid) return toast('Impossible sur ton propre compte.');
-	if (!confirm(`Créer un code de réinitialisation pour ${account.name} ?\n\nAvec ce code, ${account.name} choisira un nouveau mot de passe. L’ancien cessera de fonctionner.`)) return;
+	if (!confirm(`Créer un mot de passe temporaire pour ${account.name} ?\n\n${account.name} se connectera avec, puis devra choisir un nouveau mot de passe. L’ancien cessera de fonctionner.`)) return;
 	const code = [...crypto.getRandomValues(new Uint8Array(8))].map(byte => RESET_CODE_CHARS[byte % RESET_CODE_CHARS.length]).join('');
 	const lower = account.name.toLowerCase();
 	if (await adminWrite({ [`resets/${lower}`]: { code, name: account.name, expires: Date.now() + RESET_DURATION } })) {
@@ -1924,12 +1913,12 @@ async function adminReset(id) {
 function adminCancelReset(lower) {
 	if (!adminCheck()) return;
 	if (adminState.lastCode?.name.toLowerCase() === lower) adminState.lastCode = null;
-	adminWrite({ [`resets/${lower}`]: null }, 'Code annulé.');
+	adminWrite({ [`resets/${lower}`]: null }, 'Mot de passe temporaire annulé.');
 }
 function adminCopyCode() {
 	const code = adminState.lastCode?.code;
 	if (!code) return;
-	navigator.clipboard?.writeText(code).then(() => toast('Code copié.'), () => toast(`Code : ${code}`));
+	navigator.clipboard?.writeText(code).then(() => toast('Mot de passe copié.'), () => toast(`Mot de passe temporaire : ${code}`));
 }
 async function adminToggleBan(id) {
 	const account = usersByUid[id];
@@ -2247,7 +2236,7 @@ function adminAccountsTab() {
 	const filter = (adminState.filter || '').toLowerCase();
 	const accounts = adminAccounts().filter(account => account.name.toLowerCase().includes(filter));
 	const code = adminState.lastCode;
-	const codeBox = code ? `<div class="admin-code"><div class="eyebrow">Code de réinitialisation · ${esc(code.name)}</div><strong>${esc(code.code)}</strong><p class="player-meta">Valable 24 h, une seule fois. Donne-le à ${esc(code.name)} : sur l’écran de connexion, « Mot de passe oublié ? », il entre son identifiant, ce code et son nouveau mot de passe.</p><button class="btn btn-small" onclick="adminCopyCode()">Copier le code</button></div>` : '';
+	const codeBox = code ? `<div class="admin-code"><div class="eyebrow">Mot de passe temporaire · ${esc(code.name)}</div><strong>${esc(code.code)}</strong><p class="player-meta">Valable 24 h, une seule fois. Donne-le à ${esc(code.name)} : il se connecte normalement avec son identifiant et ce mot de passe, puis doit en choisir un nouveau.</p><button class="btn btn-small" onclick="adminCopyCode()">Copier le mot de passe</button></div>` : '';
 	const resets = Object.entries(resetsByName).filter(([, reset]) => isObj(reset)).map(([lower, reset]) => {
 		const expired = Number(reset.expires) <= Date.now();
 		const when = new Date(Number(reset.expires)).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -2262,7 +2251,7 @@ function adminAccountsTab() {
 		<label for="admin-filter">Rechercher un compte</label><input id="admin-filter" placeholder="Identifiant" autocomplete="off" oninput="adminState.filter=this.value;renderAdminDialog()">
 		<p class="player-meta">${Object.keys(usersByUid).length} compte(s) · ${presenceUids.length} en ligne</p>
 		<div class="admin-accounts">${rows || '<p class="empty">Aucun compte trouvé.</p>'}</div>
-		${resets ? `<div class="divider"></div><h3>Codes en attente</h3><div class="presence-list">${resets}</div>` : ''}
+		${resets ? `<div class="divider"></div><h3>Mots de passe temporaires en attente</h3><div class="presence-list">${resets}</div>` : ''}
 		<div class="divider"></div><p class="player-meta">Renommer : la personne garde son mot de passe et se connecte avec le nouvel identifiant. Bannir : elle ne peut plus jouer jusqu’à ce que tu la débannisses. Supprimer : son identifiant redevient libre.</p>`;
 }
 function adminAnnounceTab() {
@@ -2308,6 +2297,38 @@ function renderAdminDialog() {
 	}
 	if (!dialog.open) dialog.showModal();
 }
+function renderPasswordChange() {
+	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel"><div class="eyebrow">Mot de passe temporaire</div><h2>Choisis ton nouveau mot de passe</h2>
+		<p class="muted">L’administrateur t’a donné un mot de passe temporaire. Remplace-le avant de continuer.</p>
+		<form class="form-grid" onsubmit="changeTempPassword(event)">
+			<div><label for="new-password">Nouveau mot de passe</label><input id="new-password" name="password" type="password" autocomplete="new-password" required minlength="6"></div>
+			<div><label for="new-password-confirm">Confirme le mot de passe</label><input id="new-password-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="6"></div>
+			<p class="error" id="form-error"></p><button class="btn btn-primary full" type="submit">Enregistrer</button>
+		</form>
+		<button class="link-button" onclick="logout()">Déconnexion</button></section></div>`;
+}
+async function changeTempPassword(event) {
+	event.preventDefault();
+	const formEl = event.currentTarget;
+	const form = new FormData(formEl);
+	const password = String(form.get('password'));
+	if (password.length < 6) return setError('Le mot de passe doit contenir au moins 6 caractères.');
+	if (password !== String(form.get('confirm'))) return setError('Les deux mots de passe ne correspondent pas.');
+	if (TEMP_PASSWORD_PATTERN.test(password)) return setError('Choisis un mot de passe différent du mot de passe temporaire.');
+	const button = formEl.querySelector('button[type="submit"]');
+	button.disabled = true; setError('');
+	try {
+		await fb.updatePassword(fb.auth.currentUser, password);
+		await fb.remove(dbRef(`users/${uid}/mustChange`));
+		if (usersByUid[uid]) delete usersByUid[uid].mustChange;
+		toast('Mot de passe enregistré. Bienvenue !');
+		render();
+	} catch (error) {
+		if (String(error?.code).includes('requires-recent-login')) { toast('Reconnecte-toi avec le mot de passe temporaire pour terminer.'); return logout(); }
+		setError(authMessage(error));
+		button.disabled = false;
+	}
+}
 function renderBanned() {
 	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel"><div class="eyebrow">Compte suspendu</div><h2>Tu ne peux plus jouer pour le moment</h2><p class="muted">L’administrateur a suspendu ce compte. Contacte-le si tu penses que c’est une erreur.</p><button class="btn btn-primary" onclick="logout()">Déconnexion</button></section></div>`;
 }
@@ -2317,6 +2338,7 @@ function render() {
 	topbar();
 	if (booting) renderBoot();
 	else if (!user()) renderAuth();
+	else if (!sandbox && usersByUid[uid]?.mustChange) renderPasswordChange();
 	else if (isBanned()) renderBanned();
 	else renderLobby();
 	renderAdminDialog();
