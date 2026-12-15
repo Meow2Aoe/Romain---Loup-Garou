@@ -38,7 +38,7 @@ const ROLE_INFO = {
 	'Usurpateur': 'Il gagne seul. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour. Il voit le rôle de chacun dans sa liste, mais chaque rôle a une chance sur quatre d’être un faux.',
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
-	'Joker': 'Il gagne avec les Phantom Thieves. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. La 2e nuit, les Phantom Thieves enfin réunis peuvent forcer quelqu’un à révéler son rôle au jour. Ensuite, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
+	'Joker': 'Il gagne avec les Phantom Thieves. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. À partir de la 2e nuit, une seule fois dans la partie, les Phantom Thieves peuvent forcer quelqu’un à révéler son rôle au jour. Après la 2e nuit, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
 };
 const ROLE_CATEGORIES = {
@@ -513,7 +513,7 @@ function describeNightAction(role, action) {
 		case 'Usurpateur': return `copie le rôle de ${action.target} (${action.copiedRole || 'sans rôle'}) pour un tour.`;
 		case 'Amoureux': return 'les amoureux se sont reconnus.';
 		case JOKER: return `recrute ${action.target} dans son camp.`;
-		case JOKER_CLAN: return action.reveal ? `force ${action.reveal} à révéler son rôle au jour.` : action.protect ? `protège ${action.protect} pour la nuit.` : 'n’utilise pas son pouvoir.';
+		case JOKER_CLAN: return `${[action.protect ? `protègent ${action.protect} pour la nuit` : '', action.reveal ? `forcent ${action.reveal} à révéler son rôle au jour` : ''].filter(Boolean).join(' et ') || 'n’utilisent pas leurs pouvoirs'}.`;
 		case 'Chaise longue': return `a changé de place${action.target ? ` avec ${action.target}` : ''} (confirmé par le MJ).`;
 		case "L'infect père des loups": return action.infect ? `infecte ${action.target}.` : 'n’infecte personne.';
 		case 'Grand méchant loup': return action.target ? `choisit ${action.target} comme victime supplémentaire.` : 'ne choisit pas de victime supplémentaire.';
@@ -943,14 +943,19 @@ function stagePanel() {
 		const copier = jokerCopier(game);
 		const team = jokerNightTeam(game);
 		const members = `<p class="muted">Phantom Thieves : <strong>${clan.map(name => `${esc(name)}${isAlive(name) ? '' : ' (mort)'}`).join(', ')}</strong>${copier && !clan.includes(copier) ? `, rejoints cette nuit par <strong>${esc(copier)}</strong> (Usurpateur)` : ''}.</p>`;
-		if (game.round === 2) {
-			const options = game.players.filter(name => isAlive(name) && !team.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-			action = `<div class="form-grid">${members}<p class="notice">Les Phantom Thieves sont enfin réunis : ils peuvent forcer quelqu’un à révéler son rôle au village pendant le jour.</p>${selectTarget('night-target', 'Personne forcée de révéler son rôle', `<option value="">Ne forcer personne</option>${options}`)}<button class="btn" onclick="nightAction(JOKER_CLAN)">Confirmer</button></div>`;
-		} else {
+		let fields = '';
+		if (game.round >= 3) {
 			const last = game.joker?.protectedLast || null;
 			const options = team.filter(name => isAlive(name) && name !== last).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-			action = `<div class="form-grid">${members}<p class="notice">Protégez un des vôtres pour cette nuit : il ne peut pas mourir (loups, sorcière, pyromane…).${last ? ` ${esc(last)} a été protégé(e) la nuit dernière et ne peut pas l’être de nouveau.` : ''}</p>${selectTarget('night-target', 'Membre à protéger', `<option value="">Ne protéger personne</option>${options}`)}<button class="btn" onclick="nightAction(JOKER_CLAN)">Protéger</button></div>`;
+			fields += `<p class="notice">Protégez un des vôtres pour cette nuit : il ne peut pas mourir (loups, sorcière, pyromane…).${last ? ` ${esc(last)} a été protégé(e) la nuit dernière et ne peut pas l’être de nouveau.` : ''}</p>${selectTarget('night-target', 'Membre à protéger', `<option value="">Ne protéger personne</option>${options}`)}`;
 		}
+		if (!game.joker?.revealUsed) {
+			const options = game.players.filter(name => isAlive(name) && !team.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+			fields += `<p class="notice">Pouvoir à usage unique : vous pouvez forcer quelqu’un à révéler son rôle au village pendant le jour. Vous pouvez aussi le garder pour une prochaine nuit.</p>${selectTarget('joker-reveal', 'Personne forcée de révéler son rôle', `<option value="">Garder ce pouvoir</option>${options}`)}`;
+		} else {
+			fields += '<p class="player-meta">Le pouvoir de révélation a déjà été utilisé.</p>';
+		}
+		action = `<div class="form-grid">${members}${fields}<button class="btn" onclick="nightAction(JOKER_CLAN)">Confirmer</button></div>`;
 	} else if (stage.role === 'Amoureux') {
 		const lovers = (game.lovers || []).filter(name => game.players.includes(name));
 		action = `<p class="notice">${lovers.length > 1 ? `Les amoureux (${lovers.map(esc).join(', ')}) se reconnaissent.` : 'Aucun couple n’a été formé cette nuit.'}</p><button class="btn btn-primary" onclick="nightAction('Amoureux')">Les amoureux se sont reconnus</button>`;
@@ -1071,18 +1076,17 @@ function nightAction(role, decision = null) {
 		game.actions[role] = { target };
 		toast(`${target} rejoint ton camp.`);
 	} else if (role === JOKER_CLAN) {
-		const target = document.getElementById('night-target').value || null;
+		const target = game.round >= 3 ? document.getElementById('night-target')?.value || null : null;
+		const reveal = document.getElementById('joker-reveal')?.value || null;
 		const clan = jokerNightTeam(game);
 		if (!isObj(game.joker)) game.joker = {};
-		if (game.round === 2) {
-			if (target && (!isAlive(target) || clan.includes(target))) return toast('Choisis une personne hors des Phantom Thieves.');
-			game.actions[role] = { reveal: target };
-		} else {
-			if (target && (!isAlive(target) || !clan.includes(target))) return toast('Les Phantom Thieves ne peuvent protéger que l’un des leurs.');
-			if (target && target === game.joker.protectedLast) return toast('Les Phantom Thieves ne peuvent pas protéger deux nuits de suite la même personne.');
-			game.actions[role] = { protect: target };
-			game.joker.shield = target ? { target, round: game.round } : null;
-		}
+		if (reveal && game.joker.revealUsed) return toast('Le pouvoir de révélation a déjà été utilisé.');
+		if (reveal && (!isAlive(reveal) || clan.includes(reveal))) return toast('Choisis une personne hors des Phantom Thieves.');
+		if (target && (!isAlive(target) || !clan.includes(target))) return toast('Les Phantom Thieves ne peuvent protéger que l’un des leurs.');
+		if (target && target === game.joker.protectedLast) return toast('Les Phantom Thieves ne peuvent pas protéger deux nuits de suite la même personne.');
+		game.actions[role] = { protect: target, reveal };
+		game.joker.shield = target ? { target, round: game.round } : null;
+		if (reveal) game.joker.revealUsed = true;
 	} else if (role === 'Doduick') {
 		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
 		if (!player || !decision) return toast('Le MJ doit décider si Doduick survit.');
