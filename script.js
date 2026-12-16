@@ -454,7 +454,6 @@ function jokerClan(game) {
 	const recruits = (game.joker?.recruits || []).filter(name => game.players.includes(name));
 	return [...new Set([...leaders, ...recruits])];
 }
-const TEAM_PRIORITY_NOTE = 'Priorité des équipes : Couple > Phantom Thieves > Loups-garous > Village. Les amoureux quittent toujours leur camp : le couple joue pour lui-même et ne gagne que s’il est le dernier survivant.';
 function assignRivalTargets(game) {
 	const lovers = (game.lovers || []).filter(name => game.players.includes(name) && !game.dead.includes(name));
 	if (lovers.length < 2) return;
@@ -1602,7 +1601,7 @@ function renderLobby() {
 	const intro = gameOnly ? '' : `<section class="intro"><div class="eyebrow">${isAdmin() ? 'Table de contrôle' : 'Bienvenue au village'}</div><h1>La partie commence.</h1></section>`;
 	const connectedRows = connected.map(name => `<div class="presence-row"><span class="player-name">${esc(name)}</span><span class="presence-status">En ligne</span></div>`).join('') || '<p class="player-meta">Personne n’est connecté pour le moment.</p>';
 	const presencePanel = isAdmin() ? `${sandbox ? '' : sandboxEntry()}<div class="eyebrow">Présence en direct</div><h3>Connectés au site</h3><p class="muted">${connected.length} en ligne</p><div class="presence-list">${connectedRows}</div>` : '';
-	const helpPanel = `${presencePanel ? '<div class="divider"></div>' : ''}<div class="eyebrow">Rôles</div><p class="player-meta">${esc(TEAM_PRIORITY_NOTE)}</p>${renderRoleCategories(role => `<div class="feed-item"><strong>${esc(role)}</strong><br>${esc(ROLE_INFO[role])}</div>`, 'role-help')}`;
+	const helpPanel = `${presencePanel ? '<div class="divider"></div>' : ''}<div class="eyebrow">Rôles</div>${renderRoleCategories(role => `<div class="feed-item"><strong>${esc(role)}</strong><br>${esc(ROLE_INFO[role])}</div>`, 'role-help')}`;
 	const rolesAside = `${presencePanel || helpPanel ? `<aside class="panel">${presencePanel}${helpPanel}</aside>` : ''}`;
 	document.getElementById('app').innerHTML = `${announcementBanner()}${sandboxPanel()}${intro}<div class="layout ${isAdmin() ? '' : 'layout-single'}">${content}${rolesAside}</div>`;
 }
