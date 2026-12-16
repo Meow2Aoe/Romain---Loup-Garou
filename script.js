@@ -121,6 +121,15 @@ let pending = [];
 let inflight = null;
 let connectionLost = false;
 let sandbox = null;
+let gmUid = null;
+let syncMode = null;
+let modeListeners = [];
+let viewParts = { public: undefined, view: undefined };
+let lastFeedbackId = null;
+let published = { public: undefined, views: {} };
+let intentRun = null;
+let intentQueue = {};
+const handledIntents = new Set();
 function clone(value) { return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
 function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
 function isObj(value) { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
@@ -245,7 +254,7 @@ function listen(path, callback) {
 		bootError = authMessage(error); booting = true; render();
 	}));
 }
-function stopListening() { listeners.forEach(stop => stop()); listeners = []; }
+function stopListening() { listeners.forEach(stop => stop()); listeners = []; modeListeners.forEach(stop => stop()); modeListeners = []; syncMode = null; }
 function listenSoft(path, callback) {
 	listeners.push(fb.onValue(dbRef(path), snapshot => callback(snapshot.val()), () => callback(null)));
 }
@@ -307,12 +316,13 @@ async function openSession(account) {
 		if (sandbox && sandbox.admin !== mine) { if (data.currentUser === sandbox.admin) data.currentUser = mine; sandbox.admin = mine; }
 		else if (!sandbox && mine !== data.currentUser) { data.currentUser = mine; toast(`Ton identifiant est maintenant ${mine}.`); }
 		refreshPeople();
+		if (isAuthority() && data.game && !sandbox) publishProjections(data.game);
 	});
 	listen('presence', value => { presenceUids = Object.keys(value || {}); refreshPeople(); });
-	listen('game', value => receiveGame(value));
+	listenSoft('match/gm', value => { gmUid = typeof value === 'string' ? value : null; updateSyncMode(); });
 	listenSoft('banned', value => { bannedUids = isObj(value) ? value : {}; if (gameLoaded) renderRemote(); });
 	listenSoft('announcement', value => { announcement = isObj(value) && typeof value.text === 'string' ? { text: cleanText(value.text), at: Number(value.at) || 0 } : null; if (gameLoaded) renderRemote(); });
-	listenSoft('admins', value => { adminUids = isObj(value) ? value : {}; refreshPeople(); if (gameLoaded) renderRemote(); });
+	listenSoft('admins', value => { adminUids = isObj(value) ? value : {}; refreshPeople(); updateSyncMode(); if (gameLoaded) renderRemote(); });
 	if (isAdminUid(uid)) listenSoft('resets', value => { resetsByName = isObj(value) ? value : {}; if (gameLoaded) renderAdminDialog(); });
 	markPresence();
 }
@@ -321,7 +331,7 @@ function closeSession() {
 	uid = '';
 	data = { users: [], currentUser: null, game: null, online: [] };
 	usersByUid = {}; presenceUids = []; base = null; pending = []; deferredGame = undefined;
-	bannedUids = {}; adminUids = {}; announcement = null; resetsByName = {}; adminUndo = []; adminState.open = false; adminState.lastCode = null;
+	bannedUids = {}; adminUids = {}; gmUid = null; viewParts = { public: undefined, view: undefined }; lastFeedbackId = null; published = { public: undefined, views: {} }; intentQueue = {}; announcement = null; resetsByName = {}; adminUndo = []; adminState.open = false; adminState.lastCode = null;
 	document.getElementById('admin-dialog')?.close();
 	booting = false; bootError = ''; gameLoaded = false;
 	render();
@@ -360,6 +370,11 @@ function receiveGame(raw) {
 	const changed = !same(game, clone(data.game));
 	data.game = game;
 	base = clone(game);
+	publishProjections(game);
+	processIntents();
+	finishReceive(changed);
+}
+function finishReceive(changed) {
 	const first = !gameLoaded;
 	gameLoaded = true;
 	if (first) { booting = false; render(); } else if (changed) renderRemote();
@@ -367,10 +382,13 @@ function receiveGame(raw) {
 function save() {
 	if (sandbox) return sandboxSave();
 	if (!uid) return;
+	if (!isAuthority()) { data.game = clone(base); return; }
+	syncGmUid(data.game);
 	const ops = diffGame(base, clone(data.game));
 	base = clone(data.game);
 	if (!ops.length) return;
 	pending.push(...ops);
+	publishProjections(data.game);
 	sync();
 }
 function sync() {
@@ -380,7 +398,7 @@ function sync() {
 		while (uid && pending.length) {
 			const sent = pending.splice(0, MAX_OPS_PER_SYNC);
 			try {
-				const result = await fb.runTransaction(dbRef('game'), current => {
+				const result = await fb.runTransaction(dbRef('match/full'), current => {
 					let game = parseGame(current);
 					for (const op of sent) game = applyOp(game, op);
 					return game === null ? null : JSON.stringify(game);
@@ -400,6 +418,179 @@ function sync() {
 }
 async function flush() {
 	for (let attempt = 0; attempt < 6 && uid && (inflight || pending.length); attempt++) await sync();
+}
+function uidOf(name) { return Object.entries(usersByUid).find(([, item]) => item?.name === name)?.[0] || null; }
+function isAuthority() { return Boolean(uid) && (isAdminUid(uid) || (Boolean(gmUid) && gmUid === uid)); }
+function isProcessor() { return Boolean(uid) && Boolean(gmUid) && gmUid === uid; }
+function updateSyncMode() {
+	if (!uid || !fb) return;
+	const next = isProcessor() ? 'gm' : isAuthority() ? 'authority' : 'player';
+	if (next === syncMode) return;
+	syncMode = next;
+	modeListeners.forEach(stop => stop()); modeListeners = [];
+	base = null; pending = []; deferredGame = undefined;
+	viewParts = { public: undefined, view: undefined };
+	published = { public: undefined, views: {} };
+	const on = (path, callback) => modeListeners.push(fb.onValue(dbRef(path), snapshot => callback(snapshot.val()), () => {}));
+	if (next === 'player') {
+		on('match/public', raw => receivePart('public', raw));
+		on(`match/views/${uid}`, raw => receivePart('view', raw));
+	} else {
+		on('match/full', raw => receiveGame(raw));
+		if (next === 'gm') on('match/intents', value => { intentQueue = isObj(value) ? value : {}; processIntents(); });
+	}
+}
+function syncGmUid(game) {
+	if (sandbox || !fb || !isAdminUid(uid) || intentRun) return;
+	const wanted = game?.gameMaster ? uidOf(game.gameMaster) : null;
+	if (wanted === gmUid) return;
+	gmUid = wanted;
+	fb.set(dbRef('match/gm'), wanted).catch(() => {});
+}
+// ----- Vue d'un joueur : partie publique + ses informations privées, préparées par le MJ -----
+const VIEW_DEFAULTS = { players: [], dead: [], votes: {}, history: [], roles: {}, assignments: {}, actions: {}, lovers: [], doused: [], potions: { save: false, kill: false } };
+function receivePart(key, raw) {
+	viewParts[key] = raw;
+	if (viewParts.public === undefined) return;
+	const pub = parseGame(viewParts.public);
+	const view = parseGame(viewParts.view);
+	const game = pub ? { ...clone(VIEW_DEFAULTS), ...pub, ...(view || {}) } : null;
+	if (game) game.assignments = { ...(pub.assignments || {}), ...(view?.assignments || {}) };
+	const feedback = view?.feedback;
+	if (feedback?.id && feedback.id !== lastFeedbackId) {
+		if (lastFeedbackId !== null && Array.isArray(feedback.messages) && feedback.messages.length) toast(feedback.messages.join(' '));
+		lastFeedbackId = feedback.id;
+	} else if (lastFeedbackId === null) lastFeedbackId = '';
+	const changed = !same(game, data.game);
+	data.game = game;
+	base = clone(game);
+	finishReceive(changed);
+}
+const PUBLIC_KEYS = ['title', 'gameMaster', 'playerLimit', 'status', 'phase', 'round', 'stage', 'players', 'dead', 'votes', 'mayor', 'roles', 'paused', 'tieBreak', 'pendingHunter', 'pendingMayor', 'nightStages', 'villagePowersLost'];
+function projectPublic(game) {
+	const pub = {};
+	for (const key of PUBLIC_KEYS) if (game[key] !== undefined) pub[key] = clone(game[key]);
+	pub.history = villageHistory(game);
+	if (game.status === 'ended') { pub.assignments = clone(game.assignments); pub.lovers = clone(game.lovers || []); }
+	return pub;
+}
+const OWN_ACTION_ROLES = ['Voyante', 'Voyeur', 'Salvateur', 'Dormeur', 'Montreur d’ours', 'Cupidon', 'Tripidon', 'Enfant sauvage', 'Chien-loup', 'Goblin', 'Pyromane', 'Loup-garou blanc', 'Chaise longue', 'Doduick', 'Sorcière', WOLF_SEER, JOKER, 'Usurpateur'];
+function projectView(game, name) {
+	const role = game.assignments?.[name];
+	const actions = game.actions || {};
+	const view = { assignments: role ? { [name]: role } : {}, actions: {} };
+	const share = key => { if (actions[key] !== undefined) view.actions[key] = clone(actions[key]); };
+	const maskWolves = () => game.players.forEach(other => { if (other !== name && WOLF_CAMP.includes(game.assignments[other])) view.assignments[other] = 'Loup-garou'; });
+	if (OWN_ACTION_ROLES.includes(role)) share(role);
+	if (WOLF_CAMP.includes(role)) { maskWolves(); share('Loups'); share(INFECT_ROLE); share('Grand méchant loup'); view.infectionUsed = Boolean(game.infectionUsed); }
+	if (role === 'Sorcière') { share('Loups'); view.potions = clone(game.potions); }
+	if (role === 'Salvateur') view.protectedLastRound = game.protectedLastRound || null;
+	if (role === 'Pyromane') view.doused = clone(game.doused || []);
+	if (role === 'Usurpateur') {
+		Object.keys(actions).filter(key => key.startsWith(USURP_PREFIX)).forEach(share);
+		const copy = actions.Usurpateur?.player === name ? actions.Usurpateur.copiedRole : null;
+		if (copy) { share(copy); share('Loups'); view.potions = clone(game.potions); view.infectionUsed = Boolean(game.infectionUsed); view.doused = clone(game.doused || []); }
+		if (PACK_ROLES.includes(copy) || copy === WOLF_SEER || copy === WHITE_WOLF) maskWolves();
+		view.usurperShown = Object.fromEntries(game.players.map(player => [player, usurperShownRole(game, player)]));
+	}
+	const lovers = game.lovers || [];
+	if (lovers.includes(name) || ['Cupidon', 'Tripidon'].includes(role)) view.lovers = clone(lovers);
+	if (game.silenced === name) view.silenced = name;
+	if (game.rivals?.[name]) view.rivals = { [name]: clone(game.rivals[name]) };
+	const clan = jokerClan(game);
+	const copier = jokerCopier(game);
+	if (clan.includes(name) || copier === name) {
+		view.joker = clone(game.joker || {});
+		game.players.filter(player => game.assignments[player] === JOKER).forEach(leader => { view.assignments[leader] = JOKER; });
+		share(JOKER); share(JOKER_CLAN);
+		if (copier && copier !== name) { view.actions.Usurpateur = clone(actions.Usurpateur); view.assignments[copier] = 'Usurpateur'; }
+	}
+	if (game.feedback?.[name]) view.feedback = clone(game.feedback[name]);
+	return view;
+}
+function publishProjections(game) {
+	if (sandbox || !fb || !uid || !isAuthority() || intentRun) return;
+	const updates = {};
+	if (!game) {
+		if (published.public === null) return;
+		updates['match/public'] = null; updates['match/views'] = null;
+		if (isAdminUid(uid)) updates['match/intents'] = null;
+		published = { public: null, views: {} };
+	} else {
+		const pub = JSON.stringify(projectPublic(game));
+		if (pub !== published.public) updates['match/public'] = pub;
+		const views = {};
+		for (const name of game.players || []) { const id = uidOf(name); if (id) views[id] = JSON.stringify(projectView(game, name)); }
+		for (const id of Object.keys(published.views)) if (!Object.hasOwn(views, id)) updates[`match/views/${id}`] = null;
+		for (const [id, json] of Object.entries(views)) if (json !== published.views[id]) updates[`match/views/${id}`] = json;
+		published = { public: pub, views };
+	}
+	if (Object.keys(updates).length) fb.update(fb.ref(fb.db), updates).catch(() => { published = { public: undefined, views: {} }; });
+}
+// ----- Demandes des joueurs : envoyées au MJ, appliquées par son téléphone -----
+function shouldSendIntent() { return !intentRun && !sandbox && Boolean(uid) && !isAuthority(); }
+function sendIntent(fn, args = []) {
+	if (!uid || !fb) return Promise.resolve();
+	const fields = {};
+	document.querySelectorAll('#app select[id], #app input[id]').forEach(field => { fields[field.id] = field.type === 'checkbox' ? field.checked : field.value; });
+	const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+	const payload = JSON.stringify({ fn, args: args.map(arg => arg === null || arg === undefined ? null : String(arg)), fields });
+	return fb.set(dbRef(`match/intents/${uid}/${id}`), payload).then(() => toast('Action envoyée au MJ…'), () => toast('Envoi impossible : vérifie ta connexion.'));
+}
+const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor'];
+function processIntents() {
+	if (!isProcessor() || sandbox || inflight || !fb) return;
+	const items = [];
+	for (const [playerUid, list] of Object.entries(intentQueue)) {
+		if (!isObj(list)) continue;
+		for (const [id, raw] of Object.entries(list)) items.push({ playerUid, id, raw });
+	}
+	if (!items.length) return;
+	items.sort((left, right) => left.id.localeCompare(right.id));
+	const removals = {};
+	let ran = false;
+	for (const item of items) {
+		removals[`match/intents/${item.playerUid}/${item.id}`] = null;
+		const key = `${item.playerUid}/${item.id}`;
+		if (handledIntents.has(key)) continue;
+		handledIntents.add(key);
+		const name = usersByUid[item.playerUid]?.name;
+		if (!name || bannedUids[item.playerUid] || !data.game) continue;
+		let intent = null;
+		try { intent = JSON.parse(String(item.raw)); } catch (_) {}
+		if (isObj(intent)) { runIntent(name, intent, item.id); ran = true; }
+	}
+	fb.update(fb.ref(fb.db), removals).catch(() => {});
+	if (ran) renderRemote();
+}
+function runIntent(name, intent, id) {
+	if (!INTENT_ACTIONS.includes(intent.fn) || typeof window[intent.fn] !== 'function') return;
+	const fields = isObj(intent.fields) ? intent.fields : {};
+	const args = (Array.isArray(intent.args) ? intent.args : []).slice(0, 3).map(arg => arg === null ? null : String(arg));
+	const viewer = data.currentUser;
+	const getById = document.getElementById;
+	intentRun = { name, messages: [] };
+	data.currentUser = name;
+	document.getElementById = fieldId => (Object.hasOwn(fields, fieldId) ? { value: String(fields[fieldId] ?? ''), checked: Boolean(fields[fieldId]) } : null);
+	try { window[intent.fn](...args); }
+	catch (_) { intentRun.messages.push('Action impossible.'); }
+	finally {
+		document.getElementById = getById;
+		data.currentUser = viewer;
+	}
+	const messages = intentRun.messages.slice(-3);
+	intentRun = null;
+	if (data.game && messages.length) {
+		if (!isObj(data.game.feedback)) data.game.feedback = {};
+		data.game.feedback[name] = { id, messages };
+	}
+	save();
+}
+function leaveGame() {
+	if (shouldSendIntent()) return sendIntent('leaveGame');
+	if (!data.game?.players?.includes(data.currentUser)) return;
+	leaveActiveGame(data.currentUser);
+	save();
 }
 function onlineUsers() { return data.online.slice(); }
 function renderRemote() {
@@ -437,7 +628,7 @@ function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ 
 function jsArg(value) { return esc(JSON.stringify(String(value ?? ''))); }
 function user() { return data.users.find(item => item.username === data.currentUser) || null; }
 function isAdmin() { return !sandbox && Boolean(user()?.admin); }
-function realAdmin() { return isAdminUid(uid); }
+function realAdmin() { return !intentRun && isAdminUid(uid); }
 function isBanned() { return Boolean(uid && bannedUids[uid]) && !realAdmin(); }
 function blockedByPause() { if (!data.game?.paused || realAdmin()) return false; toast('La partie est en pause.'); return true; }
 function isGM() { return data.game?.gameMaster === data.currentUser; }
@@ -621,6 +812,7 @@ function renderRoleCategories(renderRole, scope = 'help') {
 	}).join('');
 }
 function toast(message) {
+	if (intentRun) { intentRun.messages.push(String(message)); return; }
 	const el = document.getElementById('toast'); el.textContent = message; el.classList.add('show');
 	clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 2400);
 }
@@ -731,8 +923,7 @@ async function logout() {
 	if (sandbox) exitSandbox();
 	if (data.game?.players?.includes(data.currentUser)) {
 		if (!confirm('Te déconnecter te retire de la partie en cours. Continuer ?')) return;
-		leaveActiveGame(data.currentUser);
-		save();
+		await leaveGame();
 	}
 	await flush();
 	try { await fb.remove(dbRef(`presence/${uid}`)); } catch (_) {}
@@ -753,9 +944,12 @@ function createGame(event) {
 		votes: {}, mayor: null, stage: 0, actions: {}, history: ['Le village attend ses habitants.'], auditHistory: [],
 		potions: { save: true, kill: true }, lovers: []
 	};
+	published = { public: undefined, views: {} };
+	fb?.update(fb.ref(fb.db), { 'match/views': null, 'match/intents': null }).catch(() => {});
 	save(); render(); toast('Le salon est ouvert.');
 }
 function joinGame() {
+	if (shouldSendIntent()) return sendIntent('joinGame', []);
 	if (!data.game || data.game.status !== 'lobby') return toast('Aucun salon ouvert pour le moment.');
 	if (data.currentUser === data.game.gameMaster) return toast('Le maître du jeu ne peut pas rejoindre les joueurs.');
 	if (!onlineUsers().includes(data.currentUser)) return toast('Connecte-toi au site pour rejoindre cette partie.');
@@ -881,6 +1075,7 @@ function candidateButtons(kind) {
 	return `<div class="vote-grid">${game.players.filter(isAlive).map(name => `<button class="btn vote-card ${selected === name ? 'selected' : ''}" onclick="castVote(${jsArg(kind)}, ${jsArg(name)})">${esc(name)}${name === game.mayor ? '<small>Maire</small>' : ''}</button>`).join('')}</div>`;
 }
 function castVote(kind, name) {
+	if (shouldSendIntent()) return sendIntent('castVote', [kind, name]);
 	const game = data.game;
 	if (blockedByPause()) return;
 	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !isAlive(name)) return toast('Tu ne peux pas voter pour ce joueur.');
@@ -980,7 +1175,7 @@ function stagePanel() {
 		const prior = stage.role === 'Salvateur' ? game.protectedLastRound : null;
 		const usurperLabel = name => {
 			const truth = game.assignments[name] || 'Sans rôle';
-			const shown = usurperShownRole(game, name);
+			const shown = game.usurperShown?.[name] || usurperShownRole(game, name);
 			return canManage() ? ` · ${truth}${shown !== truth ? ` (montré : ${shown})` : ''}` : ` · ${shown}`;
 		};
 		const options = game.players.filter(name => isAlive(name) && name !== prior && !(stage.role === 'Usurpateur' && game.assignments[name] === 'Usurpateur' && name === data.currentUser)).map(name => `<option value="${esc(name)}">${esc(name)}${stage.role === 'Usurpateur' ? esc(usurperLabel(name)) : ''}</option>`).join('');
@@ -1064,6 +1259,7 @@ function stagePanel() {
 	return `<div class="phase-order">${order}</div><h3>${esc(stage.label || stage.role)} se réveille</h3><p class="muted">${esc(stage.prompt)}</p>${action}${canManage() && submitted ? '<button class="btn btn-primary full" onclick="advanceStage()">Continuer</button>' : ''}<div class="divider"></div>${skipButton}`;
 }
 function nightAction(role, decision = null) {
+	if (shouldSendIntent()) return sendIntent('nightAction', [role, decision]);
 	const game = data.game;
 	if (blockedByPause()) return;
 	if (!canSubmitRoleAction(role)) return toast('Seule la personne qui possède ce rôle peut choisir cette action.');
@@ -1255,6 +1451,7 @@ function usurperEchoPanel(copy) {
 	return nothing('Ce pouvoir ne peut pas être utilisé.');
 }
 function usurperEchoAction(decision) {
+	if (shouldSendIntent()) return sendIntent('usurperEchoAction', [decision]);
 	const game = data.game;
 	if (blockedByPause()) return;
 	const stage = currentStages()[game.stage];
@@ -1304,6 +1501,7 @@ function playerUsedNightPower(game, player) {
 	return Boolean(actionKey && game.actions[actionKey]);
 }
 function usePotion(type) {
+	if (shouldSendIntent()) return sendIntent('usePotion', [type]);
 	const game = data.game;
 	if (blockedByPause() || game.assignments[data.currentUser] !== 'Sorcière' || !game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !game.potions[type]) return;
 	if (type === 'save') {
@@ -1416,6 +1614,7 @@ function resolveDayVote() {
 	villageEliminates(tally[0][0], `${tally[0][0]} est éliminé(e) par le village. Son rôle était ${game.assignments[tally[0][0]]}.`);
 }
 function mayorBreakTie(target) {
+	if (shouldSendIntent()) return sendIntent('mayorBreakTie', [target]);
 	const game = data.game;
 	if (blockedByPause() || game.phase !== 'vote' || !Array.isArray(game.tieBreak)) return;
 	if (data.currentUser !== game.mayor && !canManage()) return toast('Seul le maire peut départager.');
@@ -1451,6 +1650,7 @@ function endDayVote() {
 	game.phase = 'night'; game.round++; game.stage = 0; game.votes = {}; game.actions = {}; game.silenced = null; game.nightStages = getNightStages(game).map(stage => stage.role); save(); render();
 }
 function hunterShot(target) {
+	if (shouldSendIntent()) return sendIntent('hunterShot', [target]);
 	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage()) || blockedByPause()) return;
 	data.game.pendingHunter = null;
 	if (target && isAlive(target)) {
@@ -1476,6 +1676,7 @@ function resumeAfterDeath() {
 	save(); render();
 }
 function chooseMayorSuccessor(target) {
+	if (shouldSendIntent()) return sendIntent('chooseMayorSuccessor', [target]);
 	const game = data.game;
 	if (!game?.pendingMayor || blockedByPause()) return;
 	if (data.currentUser !== game.pendingMayor && !canManage()) return toast('Seul le maire qui vient de mourir choisit son successeur.');
@@ -2426,6 +2627,7 @@ function renderBanned() {
 	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel"><div class="eyebrow">Compte suspendu</div><h2>Tu ne peux plus jouer pour le moment</h2><p class="muted">L’administrateur a suspendu ce compte. Contacte-le si tu penses que c’est une erreur.</p><button class="btn btn-primary" onclick="logout()">Déconnexion</button></section></div>`;
 }
 function render() {
+	if (intentRun) return;
 	if (sandbox && !user()) data.currentUser = sandbox.gm;
 	roleCategoryOpenState = new Set([...document.querySelectorAll('details[data-role-category-key]')].filter(details => details.open).map(details => details.dataset.roleCategoryKey));
 	topbar();
