@@ -175,6 +175,7 @@ select option { background: var(--panel); color: var(--ink); }
 .feed-item:last-child { border-bottom: 0; }
 .dead { text-decoration: line-through; opacity: .58; }
 .divider { height: 1px; background: var(--line); margin: 16px 0; }
+.site-footer { margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--line-soft); color: var(--footer); font-size: 12px; text-align: center; }
 .footer-note { margin: 22px 0 0; color: #7f897c; font-size: 12px; }
 .empty { color: var(--muted); text-align: center; padding: 22px 6px; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); width: max-content; max-width: calc(100vw - 32px); text-align: center; transform: translate(-50%, 14px); opacity: 0; pointer-events: none; padding: 10px 15px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); color: var(--ink); transition: .2s; z-index: 3; }
