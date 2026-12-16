@@ -21,7 +21,7 @@ const ROLE_INFO = {
 	'Chasseur': 'Après sa mort, il peut tirer sur un joueur et le tuer.',
 	'Cupidon': 'Lors de la première nuit, il désigne deux amoureux.',
 	'Petite fille': 'Peut discrètement espionner les loups pendant leur tour.',
-	'Ancien': 'Résiste à une première attaque des loups-garous, mais si il est tué par le village tout les villageois perdent leurs pouvoirs',
+	'Ancien': 'Résiste à une première attaque des loups-garous, mais s’il est éliminé par le vote du village, tous les villageois perdent leurs pouvoirs pour le reste de la partie.',
 	'Salvateur': 'Protège un joueur contre les attaques des loups garous.',
 	'Montreur d’ours': 'Choisit trois personnes pendant la nuit. Si au moins une est un loup, le maître du jeu annonce un grondement.',
 	'Enfant sauvage': 'Choisit un modèle au début de la partie et rejoint les loups si ce modèle meurt.',
@@ -502,7 +502,11 @@ function jokerNightTeam(game) {
 	const copier = jokerCopier(game);
 	return [...new Set([...jokerClan(game), ...(copier ? [copier] : [])])];
 }
-function isHunter(game, name) { return game.assignments[name] === 'Chasseur' || usurperCopy(game, name) === 'Chasseur'; }
+const VILLAGE_POWER_ROLES = ['Voyante', 'Sorcière', 'Chasseur', 'Cupidon', 'Tripidon', 'Petite fille', 'Salvateur', 'Montreur d’ours', 'Dormeur', 'Voyeur', 'Goblin', 'Chaise longue', 'Doduick', 'Enfant sauvage'];
+function lostPower(game, role) { return Boolean(game?.villagePowersLost) && VILLAGE_POWER_ROLES.includes(role); }
+function isHunter(game, name) { return (game.assignments[name] === 'Chasseur' && !lostPower(game, 'Chasseur')) || usurperCopy(game, name) === 'Chasseur'; }
+const TEAM_WINS = { village: 'les villageois gagnent, car ils étaient', wolves: 'les loups-garous gagnent, car ils étaient', couple: 'les amoureux gagnent, car ils étaient', thieves: 'les Phantom Thieves gagnent, car ils étaient', usurper: 'l’Usurpateur gagne, car il était', whitewolf: 'le Loup-garou blanc gagne, car il était', pyromaniac: 'le Pyromane gagne, car il était' };
+function markAliveBefore(game) { game.aliveBefore = game.players.filter(name => !game.dead.includes(name)); }
 function hasNightRole(role) {
 	const game = data.game;
 	const stage = currentStages()[game.stage];
@@ -918,6 +922,7 @@ function resolveElection() {
 	data.game.history.unshift(`${data.game.mayor} est élu(e) maire. Le village se réunit.`); save(); render();
 }
 function stageIsPresent(game, stage) {
+	if (lostPower(game, stage.role)) return false;
 	if (stage.when && !stage.when(game)) return false;
 	if (stage.present) return stage.present(game);
 	if (stage.role === 'Amoureux') return true;
@@ -1353,6 +1358,7 @@ function finishNight() {
 	protectedTargets.forEach(name => killed.delete(name));
 	game.protectedLastRound = protectedTarget || null;
 	if (isObj(game.joker)) game.joker.protectedLast = game.actions[JOKER_CLAN]?.protect || null;
+	markAliveBefore(game);
 	const deaths = [...killed].filter(name => !game.dead.includes(name));
 	game.dead = [...new Set([...game.dead, ...deaths])];
 	game.history.unshift(deaths.length ? `À l’aube, ${deaths.join(' et ')} ${deaths.length > 1 ? 'sont retrouvés morts' : 'est retrouvé(e) mort(e)'}.` : 'À l’aube, le village découvre que personne n’est mort cette nuit.');
@@ -1419,10 +1425,15 @@ function mayorBreakTie(target) {
 function villageEliminates(victim, message) {
 	const game = data.game;
 	game.tieBreak = null;
+	markAliveBefore(game);
 	game.dead.push(victim);
 	rivalSteals(game, victim);
 	game.history.unshift(message);
 	applyRoleDeathEffects(game, victim);
+	if (game.assignments[victim] === 'Ancien' && !game.villagePowersLost) {
+		game.villagePowersLost = true;
+		game.history.unshift('Le village a éliminé l’Ancien : tous les villageois perdent leurs pouvoirs.');
+	}
 	if (game.assignments[victim] === 'Ange' && game.round === 1 && playerTeam(game, victim) === 'village') {
 		game.phase = 'ended'; game.status = 'ended';
 		game.history.unshift(`${victim}, l’Ange, remporte la partie après son élimination au premier vote.`);
@@ -1441,7 +1452,7 @@ function hunterShot(target) {
 	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage()) || blockedByPause()) return;
 	data.game.pendingHunter = null;
 	if (target && isAlive(target)) {
-		data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
+		markAliveBefore(data.game); data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
 		if (isHunter(data.game, target) && !data.game.pendingHunter) data.game.pendingHunter = target;
 	}
 	resumeAfterDeath();
@@ -1488,7 +1499,13 @@ function checkWinner() {
 	const alive = game.players.filter(isAlive);
 	const lovers = game.lovers || [];
 	const end = message => { game.phase = 'ended'; game.status = 'ended'; game.history.unshift(message); save(); render(); return true; };
-	if (!alive.length) return false;
+	if (!alive.length) {
+		const counts = {};
+		(game.aliveBefore || []).forEach(name => { const team = playerTeam(game, name); counts[team] = (counts[team] || 0) + 1; });
+		const ranked = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+		if (!ranked.length || (ranked[1] && ranked[1][1] === ranked[0][1])) return end('Tout le monde est mort en même temps et aucun camp n’était plus nombreux : personne ne gagne.');
+		return end(`Tout le monde est mort en même temps : ${TEAM_WINS[ranked[0][0]] || ranked[0][0]} les plus nombreux juste avant.`);
+	}
 	if (lovers.length > 1 && alive.every(name => lovers.includes(name))) {
 		return end(lovers.length > 2 ? 'Le trouple a gagné : ils sont les derniers survivants !' : 'Les amoureux ont gagné : ils sont les derniers survivants !');
 	}
@@ -1518,7 +1535,7 @@ function restartGame() {
 	game.actions = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
 	game.lovers = []; game.potions = { save: true, kill: true }; game.nightStages = [];
 	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.doused = []; game.protectedLastRound = null;
-	game.ancientSaved = false; game.infectionUsed = false; game.joker = null; game.rivals = null;
+	game.ancientSaved = false; game.infectionUsed = false; game.joker = null; game.rivals = null; game.villagePowersLost = false; game.aliveBefore = null;
 	save(); render(); toast('La partie est prête à être relancée.');
 }
 function showGameHistory() {
