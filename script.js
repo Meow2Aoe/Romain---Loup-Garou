@@ -7,7 +7,6 @@ const FIREBASE_CONFIG = {
 	messagingSenderId: "124234696098",
 	appId: "1:124234696098:web:6a755cb077a7a27b159efb"
 };
-const ADMIN_USERNAME = 'Nath';
 const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/13.4.0/';
 const EMAIL_DOMAIN = 'example.com';
 const THEME_KEY = 'la-veillee-theme-v1';
@@ -102,6 +101,7 @@ let bootError = '';
 let pendingClaim = null;
 let authFlash = '';
 let bannedUids = {};
+let adminUids = {};
 let announcement = null;
 let resetsByName = {};
 let adminUndo = [];
@@ -252,7 +252,7 @@ function listenSoft(path, callback) {
 async function readSoft(path) {
 	try { return (await fb.get(dbRef(path))).val(); } catch (_) { return null; }
 }
-function isAdminName(name) { return String(name || '').toLowerCase() === ADMIN_USERNAME.toLowerCase(); }
+function isAdminUid(id) { return Boolean(id && adminUids[id]); }
 async function claimProfile(account, claim) {
 	const lower = claim.name.toLowerCase();
 	let name = claim.name;
@@ -293,6 +293,8 @@ async function openSession(account) {
 		if (!name) throw new Error('Profil introuvable pour ce compte. Il a peut-être été supprimé par l’administrateur.');
 		data.currentUser = name;
 		usersByUid[uid] = { name };
+		const admins = await readSoft('admins');
+		adminUids = isObj(admins) ? admins : {};
 	} catch (error) {
 		bootError = authMessage(error);
 		return render();
@@ -310,7 +312,8 @@ async function openSession(account) {
 	listen('game', value => receiveGame(value));
 	listenSoft('banned', value => { bannedUids = isObj(value) ? value : {}; if (gameLoaded) renderRemote(); });
 	listenSoft('announcement', value => { announcement = isObj(value) && typeof value.text === 'string' ? { text: cleanText(value.text), at: Number(value.at) || 0 } : null; if (gameLoaded) renderRemote(); });
-	if (isAdminName(data.currentUser)) listenSoft('resets', value => { resetsByName = isObj(value) ? value : {}; if (gameLoaded) renderAdminDialog(); });
+	listenSoft('admins', value => { adminUids = isObj(value) ? value : {}; refreshPeople(); if (gameLoaded) renderRemote(); });
+	if (isAdminUid(uid)) listenSoft('resets', value => { resetsByName = isObj(value) ? value : {}; if (gameLoaded) renderAdminDialog(); });
 	markPresence();
 }
 function closeSession() {
@@ -318,7 +321,7 @@ function closeSession() {
 	uid = '';
 	data = { users: [], currentUser: null, game: null, online: [] };
 	usersByUid = {}; presenceUids = []; base = null; pending = []; deferredGame = undefined;
-	bannedUids = {}; announcement = null; resetsByName = {}; adminUndo = []; adminState.open = false; adminState.lastCode = null;
+	bannedUids = {}; adminUids = {}; announcement = null; resetsByName = {}; adminUndo = []; adminState.open = false; adminState.lastCode = null;
 	document.getElementById('admin-dialog')?.close();
 	booting = false; bootError = ''; gameLoaded = false;
 	render();
@@ -328,8 +331,8 @@ function markPresence() {
 	fb.onDisconnect(presence).remove().then(() => fb.set(presence, true)).catch(() => {});
 }
 function refreshPeople() {
-	const users = Object.values(usersByUid).filter(item => typeof item?.name === 'string')
-		.map(item => ({ username: item.name, admin: item.name.toLowerCase() === ADMIN_USERNAME.toLowerCase() }))
+	const users = Object.entries(usersByUid).filter(([, item]) => typeof item?.name === 'string')
+		.map(([id, item]) => ({ username: item.name, admin: isAdminUid(id) }))
 		.sort((left, right) => left.username.localeCompare(right.username, 'fr'));
 	const online = presenceUids.map(id => usersByUid[id]?.name).filter(Boolean).sort();
 	if (sandbox) { sandbox.realUsers = users; sandbox.realOnline = online; return; }
@@ -434,7 +437,7 @@ function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ 
 function jsArg(value) { return esc(JSON.stringify(String(value ?? ''))); }
 function user() { return data.users.find(item => item.username === data.currentUser) || null; }
 function isAdmin() { return !sandbox && Boolean(user()?.admin); }
-function realAdmin() { return Boolean(uid) && isAdminName(sandbox ? sandbox.admin : data.currentUser); }
+function realAdmin() { return isAdminUid(uid); }
 function isBanned() { return Boolean(uid && bannedUids[uid]) && !realAdmin(); }
 function blockedByPause() { if (!data.game?.paused || realAdmin()) return false; toast('La partie est en pause.'); return true; }
 function isGM() { return data.game?.gameMaster === data.currentUser; }
@@ -1049,7 +1052,7 @@ function stagePanel() {
 	}
 	const canAct = canSubmitRoleAction(stage.role);
 	const submitted = nightActionSubmitted(game, stage.role);
-	if (stage.role === 'Loups-garous' && !canManage() && game.assignments[data.currentUser] === 'Petite fille' && isAlive(data.currentUser)) {
+	if (stage.role === 'Loups-garous' && !canManage() && game.assignments[data.currentUser] === 'Petite fille' && isAlive(data.currentUser) && !lostPower(game, 'Petite fille')) {
 		action = '<p class="notice">Les loups sont réveillés : tu peux les espionner discrètement en entrouvrant les yeux. Attention à ne pas te faire repérer !</p>';
 	} else if (stage.role === 'Amoureux' && !canManage() && (game.lovers || []).includes(data.currentUser)) {
 		action = `<p class="notice">Tu es amoureux(se) de <strong>${game.lovers.filter(name => name !== data.currentUser).map(esc).join(' et ')}</strong>. Si l’un de vous meurt, l’autre meurt de chagrin.</p>`;
@@ -1973,19 +1976,18 @@ function accountInGame(name) {
 }
 function adminAccounts() {
 	return Object.entries(usersByUid).filter(([, item]) => typeof item?.name === 'string')
-		.map(([id, item]) => ({ id, name: item.name, online: presenceUids.includes(id), banned: Boolean(bannedUids[id]), admin: isAdminName(item.name), inGame: accountInGame(item.name) }))
+		.map(([id, item]) => ({ id, name: item.name, online: presenceUids.includes(id), banned: Boolean(bannedUids[id]), admin: isAdminUid(id), inGame: accountInGame(item.name) }))
 		.sort((left, right) => left.name.localeCompare(right.name, 'fr'));
 }
 async function adminRename(id) {
 	const account = usersByUid[id];
 	if (!adminCheck() || !account) return;
 	const oldName = account.name;
-	if (isAdminName(oldName)) return toast('Le compte administrateur garde son nom (il est fixé par ADMIN_USERNAME).');
+	if (isAdminUid(id)) return toast('Le compte administrateur ne peut pas être renommé depuis le site.');
 	if (accountInGame(oldName)) return toast(`${oldName} est dans la partie en cours : retire-le de la partie ou attends qu’elle soit fermée.`);
 	const next = (prompt(`Nouvel identifiant pour ${oldName} :`, oldName) || '').trim();
 	if (!next || next === oldName) return;
 	if (!USERNAME_PATTERN.test(next)) return toast('Identifiant invalide : 3 à 18 caractères (lettres, chiffres, _ ou -).');
-	if (isAdminName(next)) return toast('Ce nom est réservé à l’administrateur.');
 	const oldLower = oldName.toLowerCase();
 	const newLower = next.toLowerCase();
 	if (newLower !== oldLower && await readSoft(`usernames/${newLower}`)) return toast('Cet identifiant est déjà pris.');
@@ -2023,7 +2025,7 @@ function adminCopyCode() {
 async function adminToggleBan(id) {
 	const account = usersByUid[id];
 	if (!adminCheck() || !account) return;
-	if (isAdminName(account.name)) return toast('Impossible de bannir l’administrateur.');
+	if (isAdminUid(id)) return toast('Impossible de bannir l’administrateur.');
 	const banning = !bannedUids[id];
 	if (banning && !confirm(`Bannir ${account.name} ?\n\nIl ne pourra plus jouer ni modifier la partie, et sera retiré de la partie en cours.`)) return;
 	if (!await adminWrite({ [`banned/${id}`]: banning ? true : null }, banning ? `${account.name} est banni(e).` : `${account.name} peut de nouveau jouer.`)) return;
@@ -2032,7 +2034,7 @@ async function adminToggleBan(id) {
 async function adminDelete(id) {
 	const account = usersByUid[id];
 	if (!adminCheck() || !account) return;
-	if (isAdminName(account.name) || id === uid) return toast('Impossible de supprimer le compte administrateur.');
+	if (isAdminUid(id) || id === uid) return toast('Impossible de supprimer le compte administrateur.');
 	if (sandbox) return toast('Quitte le mode test avant de supprimer un compte.');
 	if (!confirm(`Supprimer le compte ${account.name} ?\n\nSon profil est effacé et son identifiant redevient libre : il pourra recréer un compte avec le même nom. Cette action est définitive.`)) return;
 	const lower = account.name.toLowerCase();
