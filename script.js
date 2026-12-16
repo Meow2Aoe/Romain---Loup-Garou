@@ -447,7 +447,6 @@ function syncGmUid(game) {
 	gmUid = wanted;
 	fb.set(dbRef('match/gm'), wanted).catch(() => {});
 }
-// ----- Vue d'un joueur : partie publique + ses informations privées, préparées par le MJ -----
 const VIEW_DEFAULTS = { players: [], dead: [], votes: {}, history: [], roles: {}, assignments: {}, actions: {}, lovers: [], doused: [], potions: { save: false, kill: false } };
 function receivePart(key, raw) {
 	viewParts[key] = raw;
@@ -527,7 +526,6 @@ function publishProjections(game) {
 	}
 	if (Object.keys(updates).length) fb.update(fb.ref(fb.db), updates).catch(() => { published = { public: undefined, views: {} }; });
 }
-// ----- Demandes des joueurs : envoyées au MJ, appliquées par son téléphone -----
 function shouldSendIntent() { return !intentRun && !sandbox && Boolean(uid) && !isAuthority(); }
 function sendIntent(fn, args = []) {
 	if (!uid || !fb) return Promise.resolve();
