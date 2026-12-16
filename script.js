@@ -28,9 +28,9 @@ const ROLE_INFO = {
 	'Chien-loup': 'Choisit au début de la partie de rejoindre le village ou les loups-garous.',
 	"L'infect père des loups": 'Peut infecter une victime des loups une fois dans la partie au lieu de la tuer.',
 	'Grand méchant loup': 'Peut choisir une victime supplémentaire tant qu’aucun loup-garou n’a été éliminé.',
-	'Loup-garou blanc': 'Loup solitaire qui peut éliminer un loup-garou une nuit sur deux.',
-	'Ange': 'Remporte la partie s’il est éliminé lors du premier vote du village.',
-	'Pyromane': "Peut mettre de l'essence sur des joueurs puis peut enflammer ces joueurs.",
+	'Loup-garou blanc': 'Loup solitaire : il se réveille chaque nuit avec la meute et, une nuit sur deux, il peut en plus éliminer un loup-garou. Il gagne seul s’il est le dernier survivant.',
+	'Ange': 'Remporte la partie s’il est éliminé lors du premier vote du village. S’il a rejoint les Phantom Thieves ou un couple, il perd ce pouvoir et gagne avec eux.',
+	'Pyromane': "Peut mettre de l'essence sur des joueurs puis peut enflammer ces joueurs. Il gagne seul s'il est le dernier survivant.",
 	'Dormeur': "Choisit une personne qui ne pourra pas parler pendant le prochain jour. La personne n'a pas accès au vote, y compris à celle du maire.",
 	'Tripidon': 'Désigne trois amoureux pendant la première nuit.',
 	'Voyeur': 'Observe si la personne choisie a utilisé un pouvoir ou a été ciblée par les loups pendant la nuit.',
@@ -39,6 +39,7 @@ const ROLE_INFO = {
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
 	'Joker': 'Il gagne avec les Phantom Thieves. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. À partir de la 2e nuit, une seule fois dans la partie, les Phantom Thieves peuvent forcer quelqu’un à révéler son rôle au jour. Après la 2e nuit, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
+	'Rival': 'Villageois qui reçoit en secret un des amoureux comme cible, tiré au hasard. Si sa cible est éliminée par le vote du village et qu’il a voté contre elle, il prend sa place dans le couple (ou le trouple) : l’autre amoureux ne meurt pas de chagrin et le Rival devient solitaire avec son couple.',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
 };
 const ROLE_CATEGORIES = {
@@ -49,7 +50,7 @@ const ROLE_CATEGORIES = {
 		{ name: 'Solitaires', roles: ['Loup-garou blanc', 'Ange', 'Pyromane'] }
 	],
 	Custom: [
-		{ name: 'Village', roles: ['Dormeur', 'Tripidon', 'Voyeur', 'Goblin', 'Doduick', 'Chaise longue'] },
+		{ name: 'Village', roles: ['Dormeur', 'Rival', 'Tripidon', 'Voyeur', 'Goblin', 'Doduick', 'Chaise longue'] },
 		{ name: 'Loups-garous', roles: ['Loup-garou voyante'] },
 		{ name: 'Solitaires', roles: ['Usurpateur', 'Joker'] }
 	]
@@ -57,7 +58,9 @@ const ROLE_CATEGORIES = {
 const INFECT_ROLE = "L'infect père des loups";
 const WOLF_SEER = 'Loup-garou voyante';
 const PACK_ROLES = ['Loup-garou', "L'infect père des loups", 'Grand méchant loup'];
-const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER];
+const WHITE_WOLF = 'Loup-garou blanc';
+const WOLF_CAMP = [...PACK_ROLES, WOLF_SEER, WHITE_WOLF];
+const RIVAL = 'Rival';
 const JOKER = 'Joker';
 const JOKER_CLAN = 'Phantom Thieves';
 const NIGHT_ORDER = [
@@ -76,7 +79,7 @@ const NIGHT_ORDER = [
 	{ role: 'Salvateur', prompt: 'Choisis un joueur à protéger pour cette nuit.' },
 	{ role: 'Dormeur', prompt: 'Choisis la personne qui ne pourra pas parler au prochain tour de parole. Elle garde son droit de vote.' },
 	{ role: WOLF_SEER, prompt: 'Choisis un joueur dont tu veux voir le rôle, ou abandonne définitivement ton pouvoir pour voter avec la meute dès cette nuit.' },
-	{ role: 'Loups-garous', roles: PACK_ROLES, prompt: 'Les loups se réveillent ensemble et choisissent une victime. La Petite Fille peut les espionner en même temps.' },
+	{ role: 'Loups-garous', roles: [...PACK_ROLES, WHITE_WOLF], prompt: 'Les loups se réveillent ensemble et choisissent une victime. La Petite Fille peut les espionner en même temps.' },
 	{ role: "L'infect père des loups", when: game => !game.infectionUsed, prompt: 'L’infect père des loups peut infecter la victime de la meute au lieu de la tuer (une seule fois par partie).' },
 	{ role: 'Loup-garou blanc', everyOtherNight: true, prompt: 'Choisis un loup-garou à éliminer.' },
 	{ role: 'Grand méchant loup', prompt: 'Le grand méchant loup peut choisir une victime supplémentaire.' },
@@ -118,11 +121,9 @@ let pending = [];
 let inflight = null;
 let connectionLost = false;
 let sandbox = null;
-
 function clone(value) { return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
 function same(left, right) { return JSON.stringify(left) === JSON.stringify(right); }
 function isObj(value) { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
-
 function diffGame(before, after, path = [], ops = []) {
 	if (same(before, after)) return ops;
 	if (path.length < 7 && isObj(before) && isObj(after) && !Object.keys(after).includes('') && !Object.keys(before).includes('')) {
@@ -450,6 +451,45 @@ function jokerClan(game) {
 	const recruits = (game.joker?.recruits || []).filter(name => game.players.includes(name));
 	return [...new Set([...leaders, ...recruits])];
 }
+const TEAM_PRIORITY_NOTE = 'Priorité des équipes : Couple > Phantom Thieves > Loups-garous > Village. Les amoureux quittent toujours leur camp : le couple joue pour lui-même et ne gagne que s’il est le dernier survivant.';
+function assignRivalTargets(game) {
+	const lovers = (game.lovers || []).filter(name => game.players.includes(name) && !game.dead.includes(name));
+	if (lovers.length < 2) return;
+	if (!isObj(game.rivals)) game.rivals = {};
+	for (const name of game.players) {
+		if (game.assignments[name] !== RIVAL || game.rivals[name] || lovers.includes(name)) continue;
+		game.rivals[name] = { target: lovers[Math.floor(Math.random() * lovers.length)], stolen: false };
+	}
+}
+function rivalSteals(game, victim) {
+	for (const [name, info] of Object.entries(game.rivals || {})) {
+		if (info.stolen || info.target !== victim || game.assignments[name] !== RIVAL || game.dead.includes(name) || game.votes[name] !== victim || !(game.lovers || []).includes(victim)) continue;
+		game.lovers = game.lovers.map(lover => lover === victim ? name : lover);
+		info.stolen = true;
+		recordAudit(`${name} (Rival) a fait éliminer ${victim} et prend sa place dans le couple.`);
+		return;
+	}
+}
+function rivalNote(game, name) {
+	const info = game.rivals?.[name];
+	if (!info) return 'Aucun couple ne t’a encore été attribué : tu n’as pas de cible pour l’instant.';
+	if (info.stolen) return `Tu as pris la place de ${info.target} dans le couple : tu joues maintenant pour ton couple.`;
+	if (!info.target || game.dead.includes(info.target) || !game.players.includes(info.target)) return 'Ta cible a disparu sans que ton vote ne l’élimine : tu restes villageois.';
+	return `Ta cible : ${info.target}. Si le village l’élimine et que tu as voté contre elle, tu prends sa place dans le couple.`;
+}
+function baseTeam(game, name) {
+	if (jokerClan(game).includes(name)) return 'thieves';
+	if (game.assignments[name] === 'Usurpateur') return 'usurper';
+	if (game.assignments[name] === 'Loup-garou blanc') return 'whitewolf';
+	if (game.assignments[name] === 'Pyromane') return 'pyromaniac';
+	if (WOLF_CAMP.includes(game.assignments[name])) return 'wolves';
+	return 'village';
+}
+function playerTeam(game, name) {
+	const lovers = (game.lovers || []).filter(player => game.players.includes(player));
+	if (lovers.length > 1 && lovers.includes(name)) return 'couple';
+	return baseTeam(game, name);
+}
 function jokerShield(game) {
 	const shield = game?.joker?.shield;
 	return shield && shield.round === game.round && game.phase === 'night' ? shield.target : null;
@@ -643,6 +683,10 @@ function leaveActiveGame(name) {
 	game.dead = game.dead.filter(player => player !== name);
 	game.lovers = game.lovers.filter(player => player !== name);
 	if (Array.isArray(game.joker?.recruits)) game.joker.recruits = game.joker.recruits.filter(player => player !== name);
+	if (isObj(game.rivals)) {
+		delete game.rivals[name];
+		for (const info of Object.values(game.rivals)) if (info?.target === name && !info.stolen) info.target = null;
+	}
 	if (game.mayor === name) game.mayor = null;
 	if (game.pendingHunter === name) game.pendingHunter = null;
 	if (game.pendingMayor === name) game.pendingMayor = null;
@@ -728,6 +772,7 @@ function showPlayerInfo(name) {
 	if (game.votes[name]) facts.push(`Vote actuel : ${game.votes[name]}`);
 	if (jokerClan(game).includes(name)) facts.push(role === JOKER ? 'Chef des Phantom Thieves' : 'Recruté(e) dans les Phantom Thieves');
 	if (jokerShield(game) === name) facts.push('Protégé(e) par les Phantom Thieves cette nuit');
+	if (role === RIVAL) facts.push(`Rival : ${rivalNote(game, name)}`);
 	if (game.lovers.includes(name)) facts.push(`Amoureux(se) de : ${game.lovers.filter(player => player !== name).join(', ')}`);
 	const actions = [];
 	const wolfTarget = game.actions.Loups?.target || game.actions['Loup-garou']?.target;
@@ -985,7 +1030,7 @@ function stagePanel() {
 		const packTargets = game.players.filter(name => isAlive(name) && !WOLF_CAMP.includes(game.assignments[name])).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 		action = `<div class="form-grid">${selectTarget('night-target', 'Victime choisie', packTargets)}<button class="btn" onclick="nightAction('Loups-garous')">Valider le choix des loups</button></div>`;
 	} else if (stage.role === 'Loup-garou blanc') {
-		const wolves = game.players.filter(name => isAlive(name) && WOLF_CAMP.includes(game.assignments[name])).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+		const wolves = game.players.filter(name => isAlive(name) && name !== data.currentUser && WOLF_CAMP.includes(game.assignments[name])).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 		action = `<div class="form-grid">${selectTarget('night-target', 'Loup à éliminer', wolves)}<button class="btn" onclick="nightAction('Loup-garou blanc')">Valider le choix</button></div>`;
 	} else if (stage.role === 'Pyromane') {
 		action = `<div class="form-grid">${selectTarget('night-target', 'Personne à marquer', `<option value="">Ne pas en marquer</option>${targets}`)}${selectTarget('pyro-ignite', 'Enflammer les marqués', '<option value="">Ne pas enflammer</option><option value="ignite">Enflammer</option>')}<button class="btn" onclick="nightAction('Pyromane')">Confirmer</button></div>`;
@@ -1019,11 +1064,13 @@ function nightAction(role, decision = null) {
 		const one = document.getElementById('lover-one').value; const two = document.getElementById('lover-two').value;
 		if (one === two) return toast('Choisis deux joueurs différents.');
 		game.lovers = [one, two]; game.actions.Cupidon = { players: game.lovers };
+		assignRivalTargets(game);
 	} else if (role === 'Tripidon') {
 		if (!sandbox && game.assignments && Object.values(game.assignments).includes('Cupidon')) return toast('Tripidon ne peut pas jouer avec Cupidon.');
 		const players = [1, 2, 3].map(index => document.getElementById(`Tripidon-target-${index}`).value);
 		if (new Set(players).size !== 3) return toast('Choisis trois personnes différentes.');
 		game.lovers = players; game.actions.Tripidon = { players };
+		assignRivalTargets(game);
 	} else if (role === 'Chien-loup') {
 		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
 		if (!player) return toast('Aucun Chien-loup vivant.');
@@ -1128,7 +1175,9 @@ function nightAction(role, decision = null) {
 		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
 		game.actions[role] = { player: player || null, target: document.getElementById('night-target')?.value || null };
 	} else if (role === 'Loup-garou blanc') {
-		game.actions[role] = { target: document.getElementById('night-target').value };
+		const target = document.getElementById('night-target')?.value || null;
+		if (!target || target === data.currentUser || !WOLF_CAMP.includes(game.assignments[target])) return toast('Choisis un autre loup-garou.');
+		game.actions[role] = { target };
 	} else if (role === 'Pyromane') {
 		const target = document.getElementById('night-target').value || null;
 		const doused = new Set(game.doused || []);
@@ -1188,7 +1237,7 @@ function usurperEchoPanel(copy) {
 		return `<div class="form-grid">${pick('Rendre silencieux', alive)}${button('Confirmer', 'pick')}</div>`;
 	}
 	if (copy === 'Loup-garou blanc') {
-		const wolves = alive.filter(name => WOLF_CAMP.includes(game.assignments[name]));
+		const wolves = alive.filter(name => name !== me && WOLF_CAMP.includes(game.assignments[name]));
 		if (!wolves.length) return nothing('Il n’y a aucun loup à éliminer.');
 		return `<div class="form-grid">${pick('Loup à éliminer', wolves, 'Ne tuer personne')}${button('Valider', 'pick')}</div>`;
 	}
@@ -1266,6 +1315,7 @@ function advanceStage() {
 function finishNight() {
 	if (!isGM() && !realAdmin() || blockedByPause()) return;
 	const game = data.game;
+	assignRivalTargets(game);
 	const killed = new Set();
 	const usurp = game.actions.Usurpateur;
 	const stolen = role => game.actions[USURP_PREFIX + role];
@@ -1370,9 +1420,10 @@ function villageEliminates(victim, message) {
 	const game = data.game;
 	game.tieBreak = null;
 	game.dead.push(victim);
+	rivalSteals(game, victim);
 	game.history.unshift(message);
 	applyRoleDeathEffects(game, victim);
-	if (game.assignments[victim] === 'Ange' && game.round === 1) {
+	if (game.assignments[victim] === 'Ange' && game.round === 1 && playerTeam(game, victim) === 'village') {
 		game.phase = 'ended'; game.status = 'ended';
 		game.history.unshift(`${victim}, l’Ange, remporte la partie après son élimination au premier vote.`);
 		save(); render(); return;
@@ -1435,33 +1486,21 @@ function usurperShownRole(game, name) {
 function checkWinner() {
 	const game = data.game;
 	const alive = game.players.filter(isAlive);
-	const wolfRoles = WOLF_CAMP;
-	const wolves = alive.filter(name => wolfRoles.includes(game.assignments[name]) && !jokerClan(game).includes(name)).length;
 	const lovers = game.lovers || [];
-	if (alive.length && lovers.length > 1 && alive.every(name => lovers.includes(name))) {
-		game.phase = 'ended'; game.status = 'ended';
-		game.history.unshift(lovers.length > 2 ? 'Le trouple a gagné : ils sont les derniers survivants !' : 'Les amoureux ont gagné : ils sont les derniers survivants !');
-		save(); render(); return true;
+	const end = message => { game.phase = 'ended'; game.status = 'ended'; game.history.unshift(message); save(); render(); return true; };
+	if (!alive.length) return false;
+	if (lovers.length > 1 && alive.every(name => lovers.includes(name))) {
+		return end(lovers.length > 2 ? 'Le trouple a gagné : ils sont les derniers survivants !' : 'Les amoureux ont gagné : ils sont les derniers survivants !');
 	}
-	const clan = jokerClan(game);
-	const clanAlive = alive.filter(name => clan.includes(name));
-	if (alive.length && clanAlive.length === alive.length) {
-		game.phase = 'ended'; game.status = 'ended';
-		game.history.unshift(`Les Phantom Thieves (${clanAlive.join(', ')}) ont gagné : ils sont les derniers survivants !`);
-		save(); render(); return true;
-	}
-	const usurpers = alive.filter(name => game.assignments[name] === 'Usurpateur' && !clan.includes(name));
-	if (alive.length && usurpers.length === alive.length) {
-		game.phase = 'ended'; game.status = 'ended';
-		game.history.unshift(`L’Usurpateur ${usurpers.join(', ')} a gagné : il est le dernier survivant !`);
-		save(); render(); return true;
-	}
-	if (wolves === 0 && (usurpers.length || clanAlive.length)) return false;
-	if (wolves === 0 || wolves >= alive.length - wolves) {
-		game.phase = 'ended'; game.status = 'ended';
-		game.history.unshift(wolves === 0 ? 'Les villageois ont gagné !' : 'Les loups-garous ont gagné !');
-		save(); render(); return true;
-	}
+	const teams = alive.map(name => playerTeam(game, name));
+	const only = team => teams.every(item => item === team);
+	if (only('thieves')) return end(`Les Phantom Thieves (${alive.join(', ')}) ont gagné : ils sont les derniers survivants !`);
+	if (only('usurper')) return end(`L’Usurpateur ${alive.join(', ')} a gagné : il est le dernier survivant !`);
+	if (only('whitewolf')) return end(`Le Loup-garou blanc ${alive.join(', ')} a gagné : il est le dernier survivant !`);
+	if (only('pyromaniac')) return end(`Le Pyromane ${alive.join(', ')} a gagné : il est le dernier survivant !`);
+	const wolves = teams.filter(team => team === 'wolves').length;
+	if (wolves === 0) return only('village') ? end('Les villageois ont gagné !') : false;
+	if (wolves >= alive.length - wolves) return end('Les loups-garous ont gagné !');
 	return false;
 }
 function resetGame() {
@@ -1479,7 +1518,7 @@ function restartGame() {
 	game.actions = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
 	game.lovers = []; game.potions = { save: true, kill: true }; game.nightStages = [];
 	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.doused = []; game.protectedLastRound = null;
-	game.ancientSaved = false; game.infectionUsed = false; game.joker = null;
+	game.ancientSaved = false; game.infectionUsed = false; game.joker = null; game.rivals = null;
 	save(); render(); toast('La partie est prête à être relancée.');
 }
 function showGameHistory() {
@@ -1543,7 +1582,7 @@ function renderLobby() {
 	const intro = gameOnly ? '' : `<section class="intro"><div class="eyebrow">${isAdmin() ? 'Table de contrôle' : 'Bienvenue au village'}</div><h1>La partie commence.</h1></section>`;
 	const connectedRows = connected.map(name => `<div class="presence-row"><span class="player-name">${esc(name)}</span><span class="presence-status">En ligne</span></div>`).join('') || '<p class="player-meta">Personne n’est connecté pour le moment.</p>';
 	const presencePanel = isAdmin() ? `${sandbox ? '' : sandboxEntry()}<div class="eyebrow">Présence en direct</div><h3>Connectés au site</h3><p class="muted">${connected.length} en ligne</p><div class="presence-list">${connectedRows}</div>` : '';
-	const helpPanel = `${presencePanel ? '<div class="divider"></div>' : ''}<div class="eyebrow">Rôles</div>${renderRoleCategories(role => `<div class="feed-item"><strong>${esc(role)}</strong><br>${esc(ROLE_INFO[role])}</div>`, 'role-help')}`;
+	const helpPanel = `${presencePanel ? '<div class="divider"></div>' : ''}<div class="eyebrow">Rôles</div><p class="player-meta">${esc(TEAM_PRIORITY_NOTE)}</p>${renderRoleCategories(role => `<div class="feed-item"><strong>${esc(role)}</strong><br>${esc(ROLE_INFO[role])}</div>`, 'role-help')}`;
 	const rolesAside = `${presencePanel || helpPanel ? `<aside class="panel">${presencePanel}${helpPanel}</aside>` : ''}`;
 	document.getElementById('app').innerHTML = `${announcementBanner()}${sandboxPanel()}${intro}<div class="layout ${isAdmin() ? '' : 'layout-single'}">${content}${rolesAside}</div>`;
 }
@@ -1567,7 +1606,10 @@ function renderGame() {
 	const clan = jokerClan(game);
 	const shielded = jokerShield(game);
 	const inClan = clan.includes(data.currentUser);
-	const jokerNote = inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieves' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieves' : 'Phantom Thieves découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '';
+	const partners = (game.lovers || []).filter(name => name !== data.currentUser && game.players.includes(name));
+	const coupleNote = (game.players.includes(data.currentUser) && playerTeam(game, data.currentUser) === 'couple' ? `<p>L’amour passe avant tout : tu quittes ton camp, tu joues pour ton couple et tu gagnes seulement avec lui. Tes amoureux : <strong>${partners.map(esc).join(', ')}</strong>.</p>` : '')
+		+ (ownRole === RIVAL ? `<p>${esc(rivalNote(game, data.currentUser))}</p>` : '');
+	const jokerNote = coupleNote + (inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieves' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieves' : 'Phantom Thieves découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan && playerTeam(game, data.currentUser) === 'thieves' ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '');
 	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
 	const silenceNote = game.silenced && (canManage() || game.silenced === data.currentUser) ? `<p class="notice">${game.silenced === data.currentUser ? 'Le Dormeur t’a empêché de parler' : `${esc(game.silenced)} ne peut pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
