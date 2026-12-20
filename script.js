@@ -39,7 +39,7 @@ const ROLE_INFO = {
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
 	'Joker': 'Il gagne avec les Phantom Thieves. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. À partir de la 2e nuit, une seule fois dans la partie, les Phantom Thieves peuvent forcer quelqu’un à révéler son rôle au jour. Après la 2e nuit, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
 	'Rival': 'Villageois qui reçoit en secret un des amoureux comme cible, tiré au hasard. Si sa cible est éliminée par le vote du village et qu’il a voté contre elle, il prend sa place dans le couple (ou le trouple) : l’autre amoureux ne meurt pas de chagrin et le Rival devient solitaire avec son couple.',
-	'Baba Yaga': 'Solitaire. Chaque nuit, elle avale une personne dans sa maison sur pattes de poulet, ou mange toutes les personnes déjà avalées. Une personne avalée ne peut ni parler ni voter : elle observe seulement. Pendant le vote, le village peut accuser quelqu’un d’être Baba Yaga : si c’est elle, elle meurt, sinon rien ne se passe. Elle gagne seule si elle est la dernière survivante.',
+	'Baba Yaga': 'Solitaire. Chaque nuit, elle avale une personne dans sa maison sur pattes de poulet, ou mange toutes les personnes déjà avalées. Une personne avalée ne peut ni parler ni voter ni utiliser son pouvoir de nuit : elle observe seulement. Les pouvoirs utilisés pendant la nuit où elle est avalée ou mangée sont annulés. Pendant le vote, le village peut accuser quelqu’un d’être Baba Yaga : si c’est elle, elle meurt, sinon rien ne se passe. Elle gagne seule si elle est la dernière survivante.',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.'
 };
 const ROLE_CATEGORIES = {
@@ -485,21 +485,24 @@ function projectView(game, name) {
 	const view = { assignments: role ? { [name]: role } : {}, actions: {} };
 	const share = key => { if (actions[key] !== undefined) view.actions[key] = clone(actions[key]); };
 	const maskWolves = () => game.players.forEach(other => { if (other !== name && WOLF_CAMP.includes(game.assignments[other])) view.assignments[other] = 'Loup-garou'; });
-	if (OWN_ACTION_ROLES.includes(role)) share(role);
-	if (WOLF_CAMP.includes(role)) { maskWolves(); share('Loups'); share(INFECT_ROLE); share('Grand méchant loup'); view.infectionUsed = Boolean(game.infectionUsed); }
-	if (role === 'Sorcière') { share('Loups'); view.potions = clone(game.potions); }
-	if (role === 'Salvateur') view.protectedLastRound = game.protectedLastRound || null;
+	const shareRole = key => roleActionKeys(game, key).forEach(share);
+	const mySlots = Object.entries(game.stagePlayers || {}).filter(([, player]) => player === name);
+	if (mySlots.length) view.stagePlayers = Object.fromEntries(mySlots);
+	if (OWN_ACTION_ROLES.includes(role)) { share(role); mySlots.forEach(([key]) => share(key)); }
+	if (WOLF_CAMP.includes(role)) { maskWolves(); share('Loups'); shareRole(INFECT_ROLE); shareRole('Grand méchant loup'); view.infectionUsed = Boolean(game.infectionUsed); }
+	if (role === 'Sorcière') { share('Loups'); view.potions = clone(witchPotions(game, name)); }
+	if (role === 'Salvateur') { view.protectedLastRound = game.protectedLastRound || null; if (isObj(game.protectedLastBy) && Object.hasOwn(game.protectedLastBy, name)) view.protectedLastBy = { [name]: game.protectedLastBy[name] }; }
 	if (role === 'Pyromane') view.doused = clone(game.doused || []);
 	if (role === 'Usurpateur') {
 		Object.keys(actions).filter(key => key.startsWith(USURP_PREFIX)).forEach(share);
 		const copy = actions.Usurpateur?.player === name ? actions.Usurpateur.copiedRole : null;
-		if (copy) { share(copy); share('Loups'); view.potions = clone(game.potions); view.infectionUsed = Boolean(game.infectionUsed); view.doused = clone(game.doused || []); }
+		if (copy) { shareRole(copy); share('Loups'); view.potions = clone(witchPotions(game, actions.Usurpateur.target)); view.infectionUsed = Boolean(game.infectionUsed); view.doused = clone(game.doused || []); }
 		if (PACK_ROLES.includes(copy) || copy === WOLF_SEER || copy === WHITE_WOLF) maskWolves();
 		view.usurperShown = Object.fromEntries(game.players.map(player => [player, usurperShownRole(game, player)]));
 	}
 	const lovers = game.lovers || [];
 	if (lovers.includes(name) || ['Cupidon', 'Tripidon'].includes(role)) view.lovers = clone(lovers);
-	if (game.silenced === name) view.silenced = name;
+	if (silencedList(game).includes(name)) view.silenced = name;
 	if (game.rivals?.[name]) view.rivals = { [name]: clone(game.rivals[name]) };
 	const clan = jokerClan(game);
 	const copier = jokerCopier(game);
@@ -708,9 +711,10 @@ function hasNightRole(role) {
 	const game = data.game;
 	const stage = currentStages()[game.stage];
 	if (!stage) return false;
-	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser)) return false;
+	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser) || isSwallowed(game, data.currentUser)) return false;
 	if (stage.echo) return role === stage.role && game.actions.Usurpateur?.player === data.currentUser;
 	if (stage.role === JOKER_CLAN) return role === JOKER_CLAN && jokerNightTeam(game).includes(data.currentUser);
+	if (stage.slot) return role === stage.role && stagePlayer(game, stage) === data.currentUser && game.assignments[data.currentUser] === stage.role;
 	const roles = stage.roles || [stage.role];
 	const copied = stage.role === 'Loups-garous' ? usurperCopy(game, data.currentUser) : null;
 	return (roles.includes(game.assignments[data.currentUser]) || Boolean(copied && roles.includes(copied))) && (role === stage.role || roles.includes(role));
@@ -718,12 +722,12 @@ function hasNightRole(role) {
 function canSubmitRoleAction(role) {
 	const stage = currentStages()[data.game?.stage];
 	if (!stage || stage.role !== role) return false;
-	if (stage.gmOnly) return canManage();
+	if (stage.gmOnly) return canManage() && !stageBlocked(data.game, stage);
 	return hasNightRole(role);
 }
-function nightActionKey(role) { return role === 'Loups-garous' ? 'Loups' : role; }
-function nightActionSubmitted(game, role) {
-	const action = game.actions[nightActionKey(role)];
+function nightActionKey(role, stage = null) { return stage?.slot && stage.role === role ? stage.id : role === 'Loups-garous' ? 'Loups' : role; }
+function nightActionSubmitted(game, role, stage = currentStages()[game.stage]) {
+	const action = game.actions[nightActionKey(role, stage)];
 	if (!action) return false;
 	return role !== 'Doduick' || typeof action.survives === 'boolean';
 }
@@ -894,6 +898,7 @@ function leaveActiveGame(name) {
 	if (game.pendingHunter === name) game.pendingHunter = null;
 	if (game.pendingMayor === name) game.pendingMayor = null;
 	if (game.silenced === name) game.silenced = null;
+	game.silencedExtra = (game.silencedExtra || []).filter(player => player !== name); game.silencedExtra = [];
 	game.doused = (game.doused || []).filter(player => player !== name);
 	game.swallowed = (game.swallowed || []).filter(player => player !== name);
 	for (const action of Object.values(game.actions)) {
@@ -982,22 +987,24 @@ function showPlayerInfo(name) {
 	if (game.lovers.includes(name)) facts.push(`Amoureux(se) de : ${game.lovers.filter(player => player !== name).join(', ')}`);
 	const actions = [];
 	const wolfTarget = game.actions.Loups?.target || game.actions['Loup-garou']?.target;
-	const witchTarget = game.actions.Sorcière?.target;
-	const seerAction = game.actions.Voyante;
+	const witchTargets = roleActions(game, 'Sorcière').map(item => item.target).filter(Boolean);
+	const witchTarget = role === 'Sorcière' ? ownAction(game, 'Sorcière', name)?.target : null;
+	const seerAction = ownAction(game, 'Voyante', name);
+	const seerTargets = roleActions(game, 'Voyante');
 	if (role === 'Loup-garou' && wolfTarget) actions.push(`La meute a choisi ${wolfTarget}.`);
-	const wolfSeerAction = game.actions[WOLF_SEER];
+	const wolfSeerAction = ownAction(game, WOLF_SEER, name);
 	if (role === WOLF_SEER && wolfSeerAction?.target) actions.push(`A observé ${wolfSeerAction.target} (${wolfSeerAction.role}).`);
-	if (wolfSeerAction?.renounced && wolfSeerAction.player === name) actions.push('A abandonné son pouvoir de voyante cette nuit pour voter avec la meute.');
+	if (roleActions(game, WOLF_SEER).some(item => item.renounced && item.player === name)) actions.push('A abandonné son pouvoir de voyante cette nuit pour voter avec la meute.');
 	if (role === 'Voyante' && seerAction) actions.push(`A observé ${seerAction.target} (${seerAction.role}).`);
 	if (role === 'Sorcière') {
-		actions.push(`Potion de vie : ${game.potions.save ? 'disponible' : 'utilisée'}.`);
-		actions.push(`Potion de mort : ${game.potions.kill ? 'disponible' : 'utilisée'}.`);
+		actions.push(`Potion de vie : ${witchPotions(game, name).save ? 'disponible' : 'utilisée'}.`);
+		actions.push(`Potion de mort : ${witchPotions(game, name).kill ? 'disponible' : 'utilisée'}.`);
 		if (witchTarget) actions.push(`A ciblé ${witchTarget} avec la potion de mort.`);
 	}
 	if (role === 'Cupidon' && game.lovers.length) actions.push(`A lié ${game.lovers.join(' et ')}.`);
 	if (wolfTarget === name) actions.push('Ciblé(e) par la meute cette nuit.');
-	if (witchTarget === name) actions.push('Ciblé(e) par la potion de mort cette nuit.');
-	if (seerAction?.target === name) actions.push(`Rôle révélé à la voyante : ${seerAction.role}.`);
+	if (witchTargets.includes(name)) actions.push('Ciblé(e) par la potion de mort cette nuit.');
+	if (seerTargets.some(item => item.target === name)) actions.push(`Rôle révélé à la voyante : ${seerTargets.find(item => item.target === name).role}.`);
 	const dialog = document.createElement('dialog');
 	dialog.className = 'player-dialog';
 	dialog.innerHTML = `<form method="dialog"><button class="btn btn-quiet btn-small dialog-close" aria-label="Fermer">✕</button></form><div class="eyebrow">Fiche joueur · MJ</div><h2>${esc(name)}</h2><div class="feed">${facts.map(fact => `<div class="feed-item">${esc(fact)}</div>`).join('')}${actions.map(action => `<div class="feed-item">${esc(action)}</div>`).join('') || '<div class="feed-item">Aucune action enregistrée pour le moment.</div>'}</div>`;
@@ -1085,8 +1092,8 @@ function startFirstNight() {
 	const game = data.game;
 	if (!canManage() || game.players.includes(game.gameMaster) || Object.hasOwn(game.assignments, game.gameMaster) || game.players.length < (sandbox ? SANDBOX_MIN_PLAYERS : MIN_PLAYERS) || game.players.length > 22 || game.players.length !== game.playerLimit || Object.values(game.roles).reduce((sum, count) => sum + count, 0) !== game.players.length || Object.keys(game.assignments).length !== game.players.length || !roleCountsMatchAssignments(game)) return toast('Vérifie la capacité, les rôles et les joueurs.');
 	if (game.roles.Cupidon && game.roles.Tripidon && !sandbox) return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
-	game.phase = 'night'; game.status = 'playing'; game.round = 1; game.stage = 0; game.votes = {}; game.actions = {};
-	game.nightStages = getNightStages(game).map(stage => stage.role);
+	game.phase = 'night'; game.status = 'playing'; game.round = 1; game.stage = 0; game.votes = {}; game.actions = {}; game.nightActors = {};
+	game.nightStages = buildNightStages(game);
 	game.history.unshift('La première nuit tombe.'); save(); render();
 }
 function candidateButtons(kind) {
@@ -1142,20 +1149,85 @@ function resolveElection() {
 function stageIsPresent(game, stage) {
 	if (lostPower(game, stage.role)) return false;
 	if (stage.when && !stage.when(game)) return false;
+	if (stage.slot) { const holder = stagePlayer(game, stage); return Boolean(holder) && game.players.includes(holder) && isAlive(holder) && game.assignments[holder] === stage.role; }
 	if (stage.present) return stage.present(game);
 	if (stage.role === 'Amoureux') return true;
 	const assignedRoles = stage.roles || [stage.role];
 	return game.players.some(player => isAlive(player) && assignedRoles.includes(game.assignments[player]));
 }
-function getNightStages(game) {
-	return NIGHT_ORDER.filter(stage => (!stage.firstNight || game.round === 1) && (!stage.everyOtherNight || game.round % 2 === 0) && stageIsPresent(game, stage));
+const SLOT_SEP = '#';
+const SHARED_STAGES = ['Loups-garous', 'Amoureux', JOKER_CLAN, 'Usurpateur', JOKER, 'Cupidon', 'Tripidon'];
+function stageHolders(game, stage) {
+	const roles = stage.roles || [stage.role];
+	return game.players.filter(player => isAlive(player) && roles.includes(game.assignments[player]));
 }
+function splitStage(game, stage) {
+	if (SHARED_STAGES.includes(stage.role) || stage.roles || stage.present) return [{ ...stage, id: stage.role }];
+	const holders = stageHolders(game, stage);
+	if (holders.length < 2) return [{ ...stage, id: stage.role }];
+	return holders.map((player, index) => ({ ...stage, id: `${stage.role}${SLOT_SEP}${index + 1}`, slot: index + 1, player }));
+}
+function getNightStages(game) {
+	return NIGHT_ORDER.filter(stage => (!stage.firstNight || game.round === 1) && (!stage.everyOtherNight || game.round % 2 === 0) && stageIsPresent(game, stage)).flatMap(stage => splitStage(game, stage));
+}
+function buildNightStages(game) {
+	const stages = getNightStages(game);
+	game.stagePlayers = Object.fromEntries(stages.filter(stage => stage.slot).map(stage => [stage.id, stage.player]));
+	return stages.map(stage => stage.id);
+}
+function stagePlayer(game, stage) {
+	if (!stage?.slot) return null;
+	return stage.player || game.stagePlayers?.[stage.id] || null;
+}
+function stageHolder(game, stage) {
+	if (stage?.slot) return stagePlayer(game, stage);
+	return stageHolders(game, stage)[0] || null;
+}
+function stageName(game, stage) {
+	if (!stage) return '';
+	if (!stage.slot) return stage.label || stage.role;
+	const holder = canManage() ? stagePlayer(game, stage) : null;
+	return `${stage.role} ${stage.slot}${holder ? ` (${holder})` : ''}`;
+}
+function roleActionKeys(game, role) { return Object.keys(game.actions || {}).filter(key => key === role || key.startsWith(role + SLOT_SEP)); }
+function roleActions(game, role) { return roleActionKeys(game, role).map(key => game.actions[key]).filter(Boolean); }
+function ownSlot(game, role, name) { return Object.entries(game.stagePlayers || {}).find(([key, player]) => player === name && key.startsWith(role + SLOT_SEP))?.[0] || null; }
+function ownAction(game, role, name) {
+	const slot = ownSlot(game, role, name);
+	return slot ? game.actions[slot] : game.actions[role];
+}
+function witchPotions(game, name) { return game.potionsBy?.[name] || game.potions || { save: false, kill: false }; }
+function takePotion(game, name, type) {
+	if (!isObj(game.potionsBy)) game.potionsBy = {};
+	game.potionsBy[name] = { ...witchPotions(game, name), [type]: false };
+}
+function stageBlocked(game, stage) {
+	if (!stage || !swallowedList(game).length || stage.role === 'Amoureux' || stage.role === BABA_YAGA) return false;
+	if (stage.echo) return isSwallowed(game, game.actions.Usurpateur?.player);
+	if (stage.role === JOKER_CLAN) { const team = jokerNightTeam(game).filter(isAlive); return team.length > 0 && team.every(name => isSwallowed(game, name)); }
+	if (stage.slot) return isSwallowed(game, stagePlayer(game, stage));
+	const holders = stageHolders(game, stage);
+	return holders.length > 0 && holders.every(name => isSwallowed(game, name));
+}
+function noteActor(game, key, actor) {
+	if (!actor) return;
+	if (!isObj(game.nightActors)) game.nightActors = {};
+	game.nightActors[key] = actor;
+}
+function silencedList(game) { return [game.silenced, ...(game.silencedExtra || [])].filter(Boolean); }
 function stageFor(role) {
 	if (typeof role === 'string' && role.startsWith(USURP_PREFIX)) {
 		const copy = role.slice(USURP_PREFIX.length);
-		return { role, copy, echo: true, label: `Usurpateur (${copy})`, prompt: `L’Usurpateur utilise le pouvoir volé : ${copy}.` };
+		return { role, id: role, copy, echo: true, label: `Usurpateur (${copy})`, prompt: `L’Usurpateur utilise le pouvoir volé : ${copy}.` };
 	}
-	return NIGHT_ORDER.find(stage => stage.role === role);
+	if (typeof role === 'string' && role.includes(SLOT_SEP)) {
+		const at = role.lastIndexOf(SLOT_SEP);
+		const base = NIGHT_ORDER.find(stage => stage.role === role.slice(0, at));
+		const slot = Number(role.slice(at + 1));
+		return base && slot ? { ...base, id: role, slot } : null;
+	}
+	const base = NIGHT_ORDER.find(stage => stage.role === role);
+	return base ? { ...base, id: role } : null;
 }
 function currentStages() {
 	const game = data.game;
@@ -1163,8 +1235,8 @@ function currentStages() {
 	return getNightStages(game);
 }
 function insertUsurperStage(game, copied) {
-	if (!Array.isArray(game.nightStages)) game.nightStages = currentStages().map(stage => stage.role);
-	const order = role => NIGHT_ORDER.findIndex(stage => stage.role === (role.startsWith(USURP_PREFIX) ? role.slice(USURP_PREFIX.length) : role));
+	if (!Array.isArray(game.nightStages)) game.nightStages = currentStages().map(stage => stage.id);
+	const order = role => NIGHT_ORDER.findIndex(stage => stage.role === (role.startsWith(USURP_PREFIX) ? role.slice(USURP_PREFIX.length) : stageFor(role)?.role || role));
 	const wanted = order(copied);
 	let position = game.stage + 1;
 	for (let index = game.stage + 1; index < game.nightStages.length; index++) if (order(game.nightStages[index]) <= wanted) position = index + 1;
@@ -1177,7 +1249,8 @@ function stagePanel() {
 	if (!stage) return isGM()
 		? `<div class="notice">Tous les rôles nocturnes ont agi.</div><button class="btn btn-primary full" onclick="finishNight()">Annoncer le matin</button>`
 		: '<p class="notice">En attente du maître du jeu.</p>';
-	const order = stages.map((item, index) => `<div class="phase-step ${index === game.stage ? 'active' : ''}">${index + 1}. ${esc(item.label || item.role)}</div>`).join('');
+	const order = stages.map((item, index) => `<div class="phase-step ${index === game.stage ? 'active' : ''}">${index + 1}. ${esc(stageName(game, item))}</div>`).join('');
+	const holder = stageHolder(game, stage);
 	const targets = game.players.filter(isAlive).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 	const selectTarget = (id, label, options = targets) => `<label>${label}<select id="${id}">${options}</select></label>`;
 	const multiTargets = (role, count) => Array.from({ length: count }, (_, index) => selectTarget(`${role}-target-${index + 1}`, `Personne ${index + 1}`)).join('');
@@ -1193,7 +1266,7 @@ function stagePanel() {
 		action = `<div class="form-grid"><label>Camp choisi<select id="dogwolf-camp"><option value="Villageois">Village</option><option value="Loup-garou">Loups-garous</option></select></label><button class="btn" onclick="nightAction('Chien-loup')">Confirmer le camp</button></div>`;
 	} else if (stage.role === 'Enfant sauvage' || stage.role === 'Salvateur' || stage.role === 'Dormeur' || stage.role === 'Voyeur' || stage.role === 'Goblin' || stage.role === 'Usurpateur') {
 		const labels = { 'Enfant sauvage': 'Choisir le modèle', Salvateur: 'Protéger', Dormeur: 'Rendre silencieux', Voyeur: 'Observer', Goblin: 'Cible en présentiel', Usurpateur: 'Copier le rôle de' };
-		const prior = stage.role === 'Salvateur' ? game.protectedLastRound : null;
+		const prior = stage.role === 'Salvateur' ? (holder && isObj(game.protectedLastBy) ? game.protectedLastBy[holder] || null : game.protectedLastRound) : null;
 		const usurperLabel = name => {
 			const truth = game.assignments[name] || 'Sans rôle';
 			const shown = game.usurperShown?.[name] || usurperShownRole(game, name);
@@ -1228,7 +1301,7 @@ function stagePanel() {
 		const lovers = (game.lovers || []).filter(name => game.players.includes(name));
 		action = `<p class="notice">${lovers.length > 1 ? `Les amoureux (${lovers.map(esc).join(', ')}) se reconnaissent.` : 'Aucun couple n’a été formé cette nuit.'}</p><button class="btn btn-primary" onclick="nightAction('Amoureux')">Les amoureux se sont reconnus</button>`;
 	} else if (stage.role === 'Chaise longue') {
-		const player = game.players.find(name => game.assignments[name] === 'Chaise longue' && isAlive(name));
+		const player = holder;
 		const others = game.players.filter(name => isAlive(name) && name !== player).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 		action = `<div class="form-grid"><p class="notice">${player ? `${esc(player)} doit changer de place avec quelqu’un, en présentiel.` : 'La Chaise longue est absente.'}</p>${selectTarget('night-target', 'Avec qui (facultatif)', `<option value="">Non précisé</option>${others}`)}<button class="btn btn-primary" onclick="nightAction('Chaise longue')">Confirmer le changement de place</button></div>`;
 	} else if (stage.role === "L'infect père des loups") {
@@ -1236,12 +1309,13 @@ function stagePanel() {
 		action = `<p class="notice">${victim ? `Victime de la meute : <strong>${esc(victim)}</strong>.` : 'La meute n’a pas choisi de victime.'}</p><div class="top-actions">${victim ? `<button class="btn btn-primary" onclick="nightAction(INFECT_ROLE,'infect')">Infecter ${esc(victim)}</button>` : ''}<button class="btn" onclick="nightAction(INFECT_ROLE,'no')">Ne pas infecter</button></div>`;
 	} else if (stage.role === 'Grand méchant loup') {
 		const packTarget = game.actions.Loups?.target;
-		const options = game.players.filter(name => isAlive(name) && name !== packTarget && !WOLF_CAMP.includes(game.assignments[name])).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+		const taken = roleActions(game, 'Grand méchant loup').map(item => item.target);
+		const options = game.players.filter(name => isAlive(name) && name !== packTarget && !taken.includes(name) && !WOLF_CAMP.includes(game.assignments[name])).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 		action = `<div class="form-grid">${selectTarget('night-target', 'Victime supplémentaire', `<option value="">Ne pas en choisir</option>${options}`)}<button class="btn" onclick="nightAction('Grand méchant loup')">Valider</button></div>`;
 	} else if (stage.role === 'Montreur d’ours') {
 		action = `<div class="form-grid">${multiTargets('Bear', 3)}<button class="btn" onclick="nightAction('Montreur d’ours')">Vérifier le grondement</button></div>`;
 	} else if (stage.role === 'Doduick') {
-		const player = game.players.find(name => game.assignments[name] === 'Doduick' && isAlive(name));
+		const player = holder;
 		action = `<p class="notice">${player ? `${esc(player)} doit énoncer sa notion à l’oral.` : 'Le joueur Doduick est absent.'} Le MJ confirme son choix avant l’aube.</p><div class="top-actions"><button class="btn btn-primary" onclick="nightAction('Doduick','alive')">Il survit</button><button class="btn btn-danger" onclick="nightAction('Doduick','dead')">Il meurt</button></div>`;
 	} else if (stage.role === 'Voyante') {
 		const seerTargets = game.players.filter(name => isAlive(name) && name !== data.currentUser).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
@@ -1263,15 +1337,25 @@ function stagePanel() {
 		action = `<div class="form-grid">${swallowed.length ? `<p class="muted">Déjà dans ta maison : <strong>${swallowed.map(esc).join(', ')}</strong>.</p>` : '<p class="muted">Ta maison est vide.</p>'}${selectTarget('night-target', 'Personne à avaler', `<option value="">N’avaler personne</option>${options}`)}<button class="btn" onclick="nightAction(BABA_YAGA,'swallow')">Avaler</button>${swallowed.length ? `<div class="divider"></div><button class="btn btn-danger" onclick="if (confirm(${jsArg(`Manger ${swallowed.join(', ')} ?`)})) nightAction(BABA_YAGA,'eat')">Manger ${swallowed.length > 1 ? 'les personnes avalées' : esc(swallowed[0])}</button>` : ''}</div>`;
 	} else if (stage.role === 'Sorcière') {
 		const victim = game.actions.Loups?.target;
-		const witchTargets = game.players.filter(name => isAlive(name) && name !== data.currentUser).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-		action = `<div class="form-grid"><p class="muted">${victim ? `Victime des loups : <strong>${esc(victim)}</strong>` : 'Les loups n’ont pas choisi de victime.'}</p>
-			<div class="top-actions"><button class="btn btn-small" onclick="usePotion('save')" ${!game.potions.save || !victim ? 'disabled' : ''}>${game.potions.save ? 'Sauver la victime' : 'Potion de vie utilisée'}</button></div>
+		const witchTargets = game.players.filter(name => isAlive(name) && name !== (holder || data.currentUser)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+		const potions = witchPotions(game, holder || data.currentUser);
+		const saved = Boolean(game.actions.Loups?.saved);
+		action = `<div class="form-grid"><p class="muted">${victim ? `Victime des loups : <strong>${esc(victim)}</strong>${saved ? ' (déjà sauvée)' : ''}` : 'Les loups n’ont pas choisi de victime.'}</p>
+			<div class="top-actions"><button class="btn btn-small" onclick="usePotion('save')" ${!potions.save || !victim || saved ? 'disabled' : ''}>${potions.save ? 'Sauver la victime' : 'Potion de vie utilisée'}</button></div>
+			${potions.kill ? '' : '<p class="player-meta">Potion de mort utilisée.</p>'}
 			<label>Potion de mort<select id="witch-target"><option value="">Ne pas utiliser</option>${witchTargets}</select></label>
 			<button class="btn" onclick="nightAction('Sorcière')">Terminer le tour de la sorcière</button></div>`;
 	}
 	const canAct = canSubmitRoleAction(stage.role);
-	const submitted = nightActionSubmitted(game, stage.role);
-	if (stage.role === 'Loups-garous' && !canManage() && game.assignments[data.currentUser] === 'Petite fille' && isAlive(data.currentUser) && !lostPower(game, 'Petite fille')) {
+	const submitted = nightActionSubmitted(game, stage.role, stage);
+	const me = data.currentUser;
+	const mine = stage.slot ? game.stagePlayers?.[stage.id] === me : stage.echo ? game.actions.Usurpateur?.player === me : stage.role === JOKER_CLAN ? jokerNightTeam(game).includes(me) : (stage.roles || [stage.role]).includes(game.assignments[me]) || (stage.role === 'Loups-garous' && game.assignments[me] === 'Petite fille');
+	if (!canManage() && mine && isSwallowed(game, me)) {
+		action = '<p class="notice">Tu es avalé(e) par la maison de Baba Yaga : tu ne peux pas utiliser ton pouvoir cette nuit.</p>';
+	} else if (canManage() && !submitted && stageBlocked(game, stage)) {
+		const who = stage.echo ? [game.actions.Usurpateur?.player] : stage.slot ? [stagePlayer(game, stage)] : stage.role === JOKER_CLAN ? jokerNightTeam(game).filter(isAlive) : stageHolders(game, stage);
+		action = `<p class="notice">${who.filter(Boolean).map(esc).join(', ')} ${who.length > 1 ? 'sont avalés' : 'est avalé(e)'} par la maison de Baba Yaga : ce pouvoir est bloqué cette nuit. Passe ce rôle.</p>`;
+	} else if (stage.role === 'Loups-garous' && !canManage() && game.assignments[data.currentUser] === 'Petite fille' && isAlive(data.currentUser) && !lostPower(game, 'Petite fille')) {
 		action = '<p class="notice">Les loups sont réveillés : tu peux les espionner discrètement en entrouvrant les yeux. Attention à ne pas te faire repérer !</p>';
 	} else if (stage.role === 'Amoureux' && !canManage() && (game.lovers || []).includes(data.currentUser)) {
 		action = `<p class="notice">Tu es amoureux(se) de <strong>${game.lovers.filter(name => name !== data.currentUser).map(esc).join(' et ')}</strong>. Si l’un de vous meurt, l’autre meurt de chagrin.</p>`;
@@ -1280,40 +1364,59 @@ function stagePanel() {
 	} else if (submitted) {
 		action = '<p class="notice">Ton action est enregistrée. Le maître du jeu peut poursuivre.</p>';
 	}
-	const skipButton = canManage() && !submitted && !(stage.role === 'Doduick' && !submitted) ? '<button class="btn btn-quiet full" onclick="advanceStage()">Passer ce rôle</button>' : '';
-	return `<div class="phase-order">${order}</div><h3>${esc(stage.label || stage.role)} se réveille</h3><p class="muted">${esc(stage.prompt)}</p>${action}${canManage() && submitted ? '<button class="btn btn-primary full" onclick="advanceStage()">Continuer</button>' : ''}<div class="divider"></div>${skipButton}`;
+	const skipButton = canManage() && !submitted && !(stage.role === 'Doduick' && !stageBlocked(game, stage)) ? '<button class="btn btn-quiet full" onclick="advanceStage()">Passer ce rôle</button>' : '';
+	return `<div class="phase-order">${order}</div><h3>${esc(stageName(game, stage))} se réveille</h3><p class="muted">${esc(stage.prompt)}</p>${action}${canManage() && submitted ? '<button class="btn btn-primary full" onclick="advanceStage()">Continuer</button>' : ''}<div class="divider"></div>${skipButton}`;
 }
 function nightAction(role, decision = null) {
 	if (shouldSendIntent()) return sendIntent('nightAction', [role, decision]);
 	const game = data.game;
 	if (blockedByPause()) return;
 	if (!canSubmitRoleAction(role)) return toast('Seule la personne qui possède ce rôle peut choisir cette action.');
+	const stage = currentStages()[game.stage];
+	const holder = stageHolder(game, stage);
+	const key = nightActionKey(role, stage);
+	const shared = stage?.slot ? { had: Object.hasOwn(game.actions, role), value: game.actions[role] } : null;
+	if (shared) delete game.actions[role];
+	const result = nightActionApply(game, role, decision, holder);
+	if (shared) {
+		if (Object.hasOwn(game.actions, role)) { game.actions[key] = game.actions[role]; delete game.actions[role]; }
+		if (shared.had) game.actions[role] = shared.value;
+	}
+	if (result === false) return;
+	noteActor(game, key, stage?.gmOnly || stage?.slot ? holder : data.currentUser);
+	recordAudit(`${stage?.slot ? stageName(game, stage) : role} : ${describeNightAction(role, game.actions[key] || {})}`);
+	game.stage++;
+	save(); render();
+}
+function nightActionApply(game, role, decision, holder) {
+	const fail = message => { toast(message); return false; };
 	if (role === 'Cupidon') {
 		const one = document.getElementById('lover-one').value; const two = document.getElementById('lover-two').value;
-		if (one === two) return toast('Choisis deux joueurs différents.');
+		if (one === two) return fail('Choisis deux joueurs différents.');
 		game.lovers = [one, two]; game.actions.Cupidon = { players: game.lovers };
 		assignRivalTargets(game);
 	} else if (role === 'Tripidon') {
-		if (!sandbox && game.assignments && Object.values(game.assignments).includes('Cupidon')) return toast('Tripidon ne peut pas jouer avec Cupidon.');
+		if (!sandbox && game.assignments && Object.values(game.assignments).includes('Cupidon')) return fail('Tripidon ne peut pas jouer avec Cupidon.');
 		const players = [1, 2, 3].map(index => document.getElementById(`Tripidon-target-${index}`).value);
-		if (new Set(players).size !== 3) return toast('Choisis trois personnes différentes.');
+		if (new Set(players).size !== 3) return fail('Choisis trois personnes différentes.');
 		game.lovers = players; game.actions.Tripidon = { players };
 		assignRivalTargets(game);
 	} else if (role === 'Chien-loup') {
-		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
-		if (!player) return toast('Aucun Chien-loup vivant.');
+		const player = holder;
+		if (!player) return fail('Aucun Chien-loup vivant.');
 		const camp = document.getElementById('dogwolf-camp').value;
 		game.assignments[player] = camp; game.actions[role] = { player, camp };
 	} else if (role === 'Enfant sauvage') {
-		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
+		const player = holder;
 		game.actions[role] = { player, model: document.getElementById('night-target').value };
 	} else if (role === 'Salvateur') {
 		const target = document.getElementById('night-target').value;
-		if (target === game.protectedLastRound) return toast('Le Salvateur ne peut pas protéger deux nuits de suite la même personne.');
-		game.actions[role] = { target };
+		const prior = holder && isObj(game.protectedLastBy) ? game.protectedLastBy[holder] || null : game.protectedLastRound;
+		if (target === prior) return fail('Le Salvateur ne peut pas protéger deux nuits de suite la même personne.');
+		game.actions[role] = { player: holder, target };
 	} else if (role === 'Montreur d’ours') {
 		const targets = [1, 2, 3].map(index => document.getElementById(`Bear-target-${index}`).value);
-		if (new Set(targets).size !== 3) return toast('Choisis trois personnes différentes.');
+		if (new Set(targets).size !== 3) return fail('Choisis trois personnes différentes.');
 		const wolfRoles = [...WOLF_CAMP, 'Loup-garou blanc'];
 		const growls = targets.some(target => wolfRoles.includes(game.assignments[target]));
 		game.actions[role] = { targets, growls };
@@ -1321,7 +1424,9 @@ function nightAction(role, decision = null) {
 		toast(growls ? 'L’ours gronde : un loup se trouve parmi les personnes choisies.' : 'L’ours ne gronde pas.');
 	} else if (role === 'Dormeur') {
 		const target = document.getElementById('night-target').value;
-		game.silenced = target; game.actions[role] = { target };
+		if (!game.silenced) game.silenced = target;
+		else if (!silencedList(game).includes(target)) game.silencedExtra = [...(game.silencedExtra || []), target];
+		game.actions[role] = { player: holder, target };
 	} else if (role === 'Voyeur') {
 		const target = document.getElementById('night-target').value;
 		const wolfTarget = game.actions.Loups?.target;
@@ -1335,7 +1440,7 @@ function nightAction(role, decision = null) {
 		game.history.unshift(`Le Goblin prévoit de manger la nourriture de ${target} (action en présentiel).`);
 	} else if (role === 'Usurpateur') {
 		const target = document.getElementById('night-target').value;
-		if (!target || target === data.currentUser) return toast('Choisis une autre personne.');
+		if (!target || target === data.currentUser) return fail('Choisis une autre personne.');
 		const copiedRole = game.assignments[target] || null;
 		game.actions[role] = { player: data.currentUser, target, copiedRole, expiresAfterRound: game.round };
 		game.history.unshift('L’Usurpateur a volé un vêtement.');
@@ -1343,10 +1448,10 @@ function nightAction(role, decision = null) {
 	} else if (role === JOKER) {
 		const target = document.getElementById('night-target').value;
 		const clan = jokerClan(game);
-		if (!target || !isAlive(target) || clan.includes(target)) return toast('Choisis une personne qui n’est pas déjà dans ton camp.');
+		if (!target || !isAlive(target) || clan.includes(target)) return fail('Choisis une personne qui n’est pas déjà dans ton camp.');
 		if (!isObj(game.joker)) game.joker = {};
 		if (!Array.isArray(game.joker.recruits)) game.joker.recruits = [];
-		if (game.joker.recruits.length >= 2) return toast('Ton camp est déjà complet.');
+		if (game.joker.recruits.length >= 2) return fail('Ton camp est déjà complet.');
 		game.joker.recruits.push(target);
 		game.actions[role] = { target };
 		toast(`${target} rejoint ton camp.`);
@@ -1355,16 +1460,16 @@ function nightAction(role, decision = null) {
 		const reveal = document.getElementById('joker-reveal')?.value || null;
 		const clan = jokerNightTeam(game);
 		if (!isObj(game.joker)) game.joker = {};
-		if (reveal && game.joker.revealUsed) return toast('Le pouvoir de révélation a déjà été utilisé.');
-		if (reveal && (!isAlive(reveal) || clan.includes(reveal))) return toast('Choisis une personne hors des Phantom Thieves.');
-		if (target && (!isAlive(target) || !clan.includes(target))) return toast('Les Phantom Thieves ne peuvent protéger que l’un des leurs.');
-		if (target && target === game.joker.protectedLast) return toast('Les Phantom Thieves ne peuvent pas protéger deux nuits de suite la même personne.');
+		if (reveal && game.joker.revealUsed) return fail('Le pouvoir de révélation a déjà été utilisé.');
+		if (reveal && (!isAlive(reveal) || clan.includes(reveal))) return fail('Choisis une personne hors des Phantom Thieves.');
+		if (target && (!isAlive(target) || !clan.includes(target))) return fail('Les Phantom Thieves ne peuvent protéger que l’un des leurs.');
+		if (target && target === game.joker.protectedLast) return fail('Les Phantom Thieves ne peuvent pas protéger deux nuits de suite la même personne.');
 		game.actions[role] = { protect: target, reveal };
 		game.joker.shield = target ? { target, round: game.round } : null;
 		if (reveal) game.joker.revealUsed = true;
 	} else if (role === 'Doduick') {
-		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
-		if (!player || !decision) return toast('Le MJ doit décider si Doduick survit.');
+		const player = holder;
+		if (!player || !decision) return fail('Le MJ doit décider si Doduick survit.');
 		game.actions[role] = { player, survives: decision === 'alive' };
 		if (!game.actions[role].survives) game.history.unshift('Le MJ décide que Doduick ne survit pas à la nuit.');
 	} else if (role === WOLF_SEER) {
@@ -1376,64 +1481,63 @@ function nightAction(role, decision = null) {
 			toast('Tu as abandonné ton pouvoir : tu votes avec la meute.');
 		} else {
 			const target = document.getElementById('night-target').value;
-			if (!target || target === data.currentUser) return toast('Choisis un autre joueur.');
+			if (!target || target === data.currentUser) return fail('Choisis un autre joueur.');
 			game.actions[role] = { target, role: game.assignments[target] };
 			toast(`${target} est ${game.assignments[target]}.`);
 		}
 	} else if (role === 'Voyante') {
 		const target = document.getElementById('night-target').value;
-		if (target === data.currentUser) return toast('La Voyante ne peut pas observer son propre rôle.');
+		if (target === data.currentUser) return fail('La Voyante ne peut pas observer son propre rôle.');
 		game.actions.Voyante = { target, role: game.assignments[target] };
 		toast(`${target} est ${game.assignments[target]}.`);
 	} else if (role === 'Loups-garous') {
 		const target = document.getElementById('night-target').value;
-		if (!target) return toast('Choisis une victime.');
-		if (WOLF_CAMP.includes(game.assignments[target])) return toast('La meute ne peut pas choisir un membre de sa propre meute.');
+		if (!target) return fail('Choisis une victime.');
+		if (WOLF_CAMP.includes(game.assignments[target])) return fail('La meute ne peut pas choisir un membre de sa propre meute.');
 		game.actions.Loups = { target };
 	} else if (role === INFECT_ROLE) {
 		const target = game.actions.Loups?.target || null;
 		game.actions[role] = { target, infect: decision === 'infect' && Boolean(target) };
 	} else if (role === 'Grand méchant loup') {
 		const target = document.getElementById('night-target').value || null;
-		if (target && target === game.actions.Loups?.target) return toast('Choisis une autre personne que la victime de la meute.');
+		if (target && target === game.actions.Loups?.target) return fail('Choisis une autre personne que la victime de la meute.');
 		game.actions[role] = { target };
 	} else if (role === 'Amoureux') {
 		game.actions[role] = { players: (game.lovers || []).slice() };
 	} else if (role === 'Chaise longue') {
-		const player = game.players.find(name => game.assignments[name] === role && isAlive(name));
-		game.actions[role] = { player: player || null, target: document.getElementById('night-target')?.value || null };
+		game.actions[role] = { player: holder || null, target: document.getElementById('night-target')?.value || null };
 	} else if (role === 'Loup-garou blanc') {
 		const target = document.getElementById('night-target')?.value || null;
-		if (!target || target === data.currentUser || !WOLF_CAMP.includes(game.assignments[target])) return toast('Choisis un autre loup-garou.');
-		game.actions[role] = { target };
+		if (!target || target === data.currentUser || !WOLF_CAMP.includes(game.assignments[target])) return fail('Choisis un autre loup-garou.');
+		game.actions[role] = { player: holder, target };
 	} else if (role === 'Pyromane') {
 		const target = document.getElementById('night-target').value || null;
 		const doused = new Set(game.doused || []);
+		const fresh = Boolean(target) && !doused.has(target);
 		if (target) doused.add(target);
 		const ignite = document.getElementById('pyro-ignite').value === 'ignite';
-		game.actions[role] = { target, ignite, targets: ignite ? [...doused] : [] };
+		game.actions[role] = { player: holder, target, fresh, ignite, targets: ignite ? [...doused] : [] };
 		game.doused = ignite ? [] : [...doused];
 	} else if (role === BABA_YAGA) {
 		const swallowed = swallowedList(game);
 		if (decision === 'eat') {
-			if (!swallowed.length) return toast('Personne n’est avalé pour l’instant.');
+			if (!swallowed.length) return fail('Personne n’est avalé pour l’instant.');
 			game.actions[role] = { eat: true, targets: swallowed };
 			game.swallowed = [];
 		} else {
 			const target = document.getElementById('night-target')?.value || null;
-			if (target && (!isAlive(target) || swallowed.includes(target) || game.assignments[target] === BABA_YAGA)) return toast('Choisis une autre personne.');
+			if (target && (!isAlive(target) || swallowed.includes(target) || game.assignments[target] === BABA_YAGA)) return fail('Choisis une autre personne.');
 			game.actions[role] = { target };
 			game.swallowed = target ? [...swallowed, target] : swallowed;
 		}
 	} else if (role === 'Sorcière') {
 		const target = document.getElementById('witch-target').value;
-		if (target && target === data.currentUser) return toast('La Sorcière ne peut pas utiliser sa potion de mort sur elle-même.');
-		game.actions.Sorcière = { target: target || null };
+		if (target && target === data.currentUser) return fail('La Sorcière ne peut pas utiliser sa potion de mort sur elle-même.');
+		if (target && !witchPotions(game, holder || data.currentUser).kill) return fail('Ta potion de mort est déjà utilisée.');
+		game.actions.Sorcière = { player: holder || data.currentUser, target: target || null };
 		if (target) game.history.unshift(`La sorcière a utilisé sa potion de mort contre ${target}.`);
 	}
-	recordAudit(`${role} : ${describeNightAction(role, game.actions[nightActionKey(role)] || {})}`);
-	game.stage++;
-	save(); render();
+	return true;
 }
 function usurperCopyNote(copied) {
 	if (USURP_TURN_ROLES.includes(copied)) return `Tu as un tour en plus cette nuit, juste après celui du rôle copié${PACK_ROLES.includes(copied) ? ', et tu votes aussi avec les loups garous' : ''}. S’il ne reste plus de pouvoir à utiliser, ton tour est vide.`;
@@ -1459,12 +1563,13 @@ function usurperEchoPanel(copy) {
 		return `<p class="notice">Victime de la meute : <strong>${esc(victim)}</strong>.</p><div class="top-actions">${button(`Infecter ${esc(victim)}`, 'infect', 'btn btn-primary')}${button('Ne pas infecter', 'none')}</div>`;
 	}
 	if (copy === 'Grand méchant loup') {
-		if (game.actions['Grand méchant loup']?.target) return nothing('Le Grand méchant loup a déjà pris une victime supplémentaire cette nuit.');
+		if (roleActions(game, 'Grand méchant loup').some(item => item.target)) return nothing('Le Grand méchant loup a déjà pris une victime supplémentaire cette nuit.');
 		return `<div class="form-grid">${pick('Victime supplémentaire', alive.filter(name => name !== victim && name !== me && !WOLF_CAMP.includes(game.assignments[name])), 'Ne pas en choisir')}${button('Valider', 'pick')}</div>`;
 	}
 	if (copy === 'Sorcière') {
-		const canSave = game.potions.save && victim;
-		const canKill = game.potions.kill && !game.actions.Sorcière?.target;
+		const potions = witchPotions(game, game.actions.Usurpateur?.target);
+		const canSave = potions.save && victim;
+		const canKill = potions.kill && !roleActions(game, 'Sorcière').some(item => item.target && item.player === game.actions.Usurpateur?.target);
 		if (!canSave && !canKill) return nothing('Les potions de la Sorcière sont déjà utilisées.');
 		return `<div class="form-grid">${victim ? `<p class="muted">Victime des loups : <strong>${esc(victim)}</strong></p>` : '<p class="muted">Les loups n’ont pas de victime à sauver.</p>'}
 			${canSave ? `<div class="top-actions">${button(`Sauver ${esc(victim)}`, 'save', 'btn btn-small')}</div>` : '<p class="player-meta">Potion de vie indisponible.</p>'}
@@ -1473,7 +1578,7 @@ function usurperEchoPanel(copy) {
 	}
 	if (copy === 'Salvateur') return `<div class="form-grid">${pick('Protéger', alive)}${button('Protéger', 'pick')}</div>`;
 	if (copy === 'Dormeur') {
-		if (game.actions.Dormeur?.target) return nothing('Le Dormeur a déjà rendu quelqu’un muet cette nuit.');
+		if (roleActions(game, 'Dormeur').some(item => item.target)) return nothing('Le Dormeur a déjà rendu quelqu’un muet cette nuit.');
 		return `<div class="form-grid">${pick('Rendre silencieux', alive)}${button('Confirmer', 'pick')}</div>`;
 	}
 	if (copy === 'Loup-garou blanc') {
@@ -1482,7 +1587,7 @@ function usurperEchoPanel(copy) {
 		return `<div class="form-grid">${pick('Loup à éliminer', wolves, 'Ne tuer personne')}${button('Valider', 'pick')}</div>`;
 	}
 	if (copy === 'Pyromane') {
-		if (game.actions.Pyromane?.ignite) return nothing('Le Pyromane a déjà tout enflammé cette nuit.');
+		if (roleActions(game, 'Pyromane').some(item => item.ignite)) return nothing('Le Pyromane a déjà tout enflammé cette nuit.');
 		return `<div class="form-grid">${pick('Personne à marquer', alive.filter(name => name !== me), 'Ne pas en marquer')}<label>Enflammer les marqués<select id="usurp-ignite"><option value="">Ne pas enflammer</option><option value="ignite">Enflammer</option></select></label>${button('Confirmer', 'pick')}</div>`;
 	}
 	return nothing('Ce pouvoir ne peut pas être utilisé.');
@@ -1501,27 +1606,32 @@ function usurperEchoAction(decision) {
 		action = { target: victim || null, infect: decision === 'infect' && Boolean(victim) && !game.infectionUsed && !game.actions[INFECT_ROLE]?.infect };
 	} else if (copy === 'Sorcière') {
 		if (decision === 'save') {
-			if (!game.potions.save || !victim) return;
-			game.potions.save = false; game.actions.Loups.saved = true;
+			const witch = game.actions.Usurpateur?.target;
+			if (!witchPotions(game, witch).save || !victim) return;
+			takePotion(game, witch, 'save'); game.actions.Loups.saved = true; noteActor(game, 'Loups:saved', game.actions.Usurpateur?.player);
 			recordAudit(`Usurpateur (Sorcière) : utilise la potion de vie sur ${victim}.`);
 			save(); render(); return toast('La victime est sauvée.');
 		}
-		action = { target: game.potions.kill && !game.actions.Sorcière?.target ? chosen : null };
+		const witch = game.actions.Usurpateur?.target;
+		action = { witch, target: witchPotions(game, witch).kill && !roleActions(game, 'Sorcière').some(item => item.target && item.player === witch) ? chosen : null };
 	} else if (copy === 'Dormeur') {
-		action = { target: game.actions.Dormeur?.target ? null : chosen };
+		action = { target: roleActions(game, 'Dormeur').some(item => item.target) ? null : chosen };
 		if (action.target) game.silenced = action.target;
 	} else if (copy === 'Pyromane') {
 		const doused = new Set(game.doused || []);
-		if (chosen && !game.actions.Pyromane?.ignite) doused.add(chosen);
-		const ignite = !game.actions.Pyromane?.ignite && document.getElementById('usurp-ignite')?.value === 'ignite';
-		action = { target: chosen, ignite, targets: ignite ? [...doused] : [] };
+		const burnt = roleActions(game, 'Pyromane').some(item => item.ignite);
+		const fresh = Boolean(chosen) && !burnt && !doused.has(chosen);
+		if (chosen && !burnt) doused.add(chosen);
+		const ignite = !burnt && document.getElementById('usurp-ignite')?.value === 'ignite';
+		action = { target: chosen, fresh, ignite, targets: ignite ? [...doused] : [] };
 		game.doused = ignite ? [] : [...doused];
 	} else if (copy === 'Grand méchant loup') {
-		action = { target: game.actions['Grand méchant loup']?.target ? null : chosen };
+		action = { target: roleActions(game, 'Grand méchant loup').some(item => item.target) ? null : chosen };
 	} else {
 		action = { target: chosen };
 	}
 	game.actions[stage.role] = action;
+	noteActor(game, stage.role, game.actions.Usurpateur?.player);
 	recordAudit(`Usurpateur (${copy}) : ${action.target || action.infect || action.ignite ? describeNightAction(copy, action) : 'n’utilise pas le pouvoir.'}`);
 	game.stage++;
 	save(); render();
@@ -1535,40 +1645,44 @@ function playerUsedNightPower(game, player) {
 		'Loup-garou': 'Loups', "L'infect père des loups": 'Loups', 'Grand méchant loup': 'Loups',
 		'Loup-garou blanc': 'Loup-garou blanc', Pyromane: 'Pyromane', Sorcière: 'Sorcière', [BABA_YAGA]: BABA_YAGA
 	}[role];
-	return Boolean(actionKey && game.actions[actionKey]);
+	return Boolean(actionKey && (game.actions[actionKey] || ownAction(game, actionKey, player)));
 }
 function usePotion(type) {
 	if (shouldSendIntent()) return sendIntent('usePotion', [type]);
 	const game = data.game;
-	if (blockedByPause() || game.assignments[data.currentUser] !== 'Sorcière' || !game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !game.potions[type]) return;
+	const stage = currentStages()[game.stage];
+	if (blockedByPause() || stage?.role !== 'Sorcière' || !canSubmitRoleAction('Sorcière') || game.assignments[data.currentUser] !== 'Sorcière' || !game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !witchPotions(game, data.currentUser)[type]) return;
 	if (type === 'save') {
 		const victim = game.actions.Loups?.target;
-		if (!victim) return;
-		game.potions.save = false; game.actions.Loups.saved = true; recordAudit(`Utilise la potion de vie sur ${victim}.`); save(); render(); toast('La victime est sauvée.');
+		if (!victim || game.actions.Loups.saved) return;
+		takePotion(game, data.currentUser, 'save'); game.actions.Loups.saved = true; noteActor(game, 'Loups:saved', data.currentUser); recordAudit(`Utilise la potion de vie sur ${victim}.`); save(); render(); toast('La victime est sauvée.');
 	}
 }
 function advanceStage() {
 	if (!canManage() || blockedByPause()) return;
 	const stage = currentStages()[data.game.stage];
-	if (stage?.role === 'Doduick' && !nightActionSubmitted(data.game, 'Doduick')) return toast('Le MJ doit confirmer si Doduick survit avant de poursuivre.');
-	recordAudit(`Passe le tour de ${stage?.role || 'rôle'}.`);
+	if (stage?.role === 'Doduick' && !nightActionSubmitted(data.game, 'Doduick', stage) && !stageBlocked(data.game, stage)) return toast('Le MJ doit confirmer si Doduick survit avant de poursuivre.');
+	recordAudit(`Passe le tour de ${stage ? stageName(data.game, stage) : 'rôle'}.`);
 	data.game.stage++; save(); render();
 }
 function finishNight() {
 	if (!isGM() && !realAdmin() || blockedByPause()) return;
 	const game = data.game;
 	assignRivalTargets(game);
+	const babaActions = roleActions(game, BABA_YAGA);
+	cancelSwallowedPowers(game, babaActions);
 	const killed = new Set();
 	const usurp = game.actions.Usurpateur;
 	const stolen = role => game.actions[USURP_PREFIX + role];
 	const wolfAction = game.actions.Loups || game.actions['Loup-garou'];
-	const witchAction = game.actions.Sorcière;
-	const protectedTargets = new Set([game.actions.Salvateur?.target, stolen('Salvateur')?.target, jokerShield(game)].filter(Boolean));
+	const salvateurs = roleActions(game, 'Salvateur');
+	const protectedTargets = new Set([...salvateurs.map(item => item.target), stolen('Salvateur')?.target, jokerShield(game)].filter(Boolean));
 	const protectedTarget = game.actions.Salvateur?.target;
 	const wolfTarget = wolfAction?.target;
-	const infectAction = game.actions[INFECT_ROLE];
-	const infectChosen = (infectAction ? infectAction.infect && infectAction.target === wolfTarget : wolfAction?.infect) || Boolean(stolen(INFECT_ROLE)?.infect && stolen(INFECT_ROLE).target === wolfTarget);
-	const extraTarget = game.actions['Grand méchant loup'] ? game.actions['Grand méchant loup'].target : wolfAction?.extraTarget;
+	const infectActions = roleActions(game, INFECT_ROLE);
+	const infectChosen = (infectActions.length ? infectActions.some(item => item.infect && item.target === wolfTarget) : wolfAction?.infect) || Boolean(stolen(INFECT_ROLE)?.infect && stolen(INFECT_ROLE).target === wolfTarget);
+	const bigWolves = roleActions(game, 'Grand méchant loup');
+	const extraTargets = bigWolves.length ? bigWolves.map(item => item.target).filter(Boolean) : [wolfAction?.extraTarget].filter(Boolean);
 	const infected = Boolean(infectChosen && wolfTarget && !game.infectionUsed && !wolfAction.saved && !protectedTargets.has(wolfTarget));
 	const addWolfVictim = target => {
 		if (usurperCopy(game, target) === 'Ancien') return;
@@ -1582,20 +1696,20 @@ function finishNight() {
 		game.assignments[wolfTarget] = 'Loup-garou'; game.infectionUsed = true;
 		game.history.unshift('Une victime des loups a été infectée et rejoint la meute.');
 	}
-	if (extraTarget && extraTarget !== wolfTarget && game.players.some(name => isAlive(name) && game.assignments[name] === 'Grand méchant loup')) addWolfVictim(extraTarget);
+	if (game.players.some(name => isAlive(name) && game.assignments[name] === 'Grand méchant loup')) extraTargets.filter(target => target !== wolfTarget).forEach(addWolfVictim);
 	const stolenExtra = stolen('Grand méchant loup')?.target;
 	if (stolenExtra && stolenExtra !== wolfTarget) addWolfVictim(stolenExtra);
-	const whiteWolfTarget = game.actions['Loup-garou blanc']?.target;
-	if (whiteWolfTarget) addWolfVictim(whiteWolfTarget);
+	roleActions(game, 'Loup-garou blanc').forEach(item => { if (item.target) addWolfVictim(item.target); });
 	if (stolen('Loup-garou blanc')?.target) addWolfVictim(stolen('Loup-garou blanc').target);
-	if (witchAction?.target && game.potions.kill) { killed.add(witchAction.target); game.potions.kill = false; }
-	if (stolen('Sorcière')?.target && game.potions.kill) { killed.add(stolen('Sorcière').target); game.potions.kill = false; }
-	for (const pyromancer of [game.actions.Pyromane, stolen('Pyromane')]) if (pyromancer?.ignite) (pyromancer.targets || []).forEach(name => killed.add(name));
-	if (game.actions.Doduick && !game.actions.Doduick.survives) killed.add(game.actions.Doduick.player);
-	const babaAction = game.actions[BABA_YAGA];
-	if (babaAction?.eat) (babaAction.targets || []).forEach(name => killed.add(name));
+	const witchKill = (witch, target) => { if (target && witchPotions(game, witch).kill) { killed.add(target); takePotion(game, witch, 'kill'); } };
+	roleActions(game, 'Sorcière').forEach(item => witchKill(item.player, item.target));
+	if (stolen('Sorcière')?.target) witchKill(stolen('Sorcière').witch || usurp?.target, stolen('Sorcière').target);
+	for (const pyromancer of [...roleActions(game, 'Pyromane'), stolen('Pyromane')]) if (pyromancer?.ignite) (pyromancer.targets || []).forEach(name => killed.add(name));
+	roleActions(game, 'Doduick').forEach(item => { if (typeof item.survives === 'boolean' && !item.survives && item.player) killed.add(item.player); });
+	babaActions.forEach(item => { if (item.eat) (item.targets || []).forEach(name => killed.add(name)); });
 	protectedTargets.forEach(name => killed.delete(name));
 	game.protectedLastRound = protectedTarget || null;
+	game.protectedLastBy = Object.fromEntries(salvateurs.filter(item => item.player).map(item => [item.player, item.target || null]));
 	if (isObj(game.joker)) game.joker.protectedLast = game.actions[JOKER_CLAN]?.protect || null;
 	markAliveBefore(game);
 	const deaths = [...killed].filter(name => !game.dead.includes(name));
@@ -1608,10 +1722,40 @@ function finishNight() {
 	if (forced && game.players.includes(forced)) {
 		game.history.unshift(`Les Phantom Thieves forcent ${forced} à révéler son rôle : ${forced} est ${game.assignments[forced] || 'sans rôle'}.`);
 	}
-	if (babaAction?.target && isAlive(babaAction.target)) game.history.unshift(`${babaAction.target} a été avalé(e) par la maison de Baba Yaga : ${babaAction.target} ne peut plus ni parler ni voter.`);
+	babaActions.forEach(babaAction => { if (babaAction.target && isAlive(babaAction.target)) game.history.unshift(`${babaAction.target} a été avalé(e) par la maison de Baba Yaga : ${babaAction.target} ne peut plus ni parler ni voter.`); });
 	deaths.forEach(name => applyRoleDeathEffects(game, name));
 	game.pendingHunter = deaths.find(name => isHunter(game, name)) || game.pendingHunter || null;
 	resumeAfterDeath();
+}
+const UNCANCELLABLE_KEYS = ['Loups', 'Amoureux', JOKER_CLAN, BABA_YAGA];
+function cancelSwallowedPowers(game, babaActions) {
+	const caught = new Set(babaActions.flatMap(item => item.eat ? item.targets || [] : item.target ? [item.target] : []));
+	if (!caught.size) return;
+	const actors = game.nightActors || {};
+	const unsilence = target => {
+		if (game.silenced === target) game.silenced = null;
+		game.silencedExtra = (game.silencedExtra || []).filter(name => name !== target);
+	};
+	const cancelled = [];
+	for (const key of Object.keys(game.actions)) {
+		if (UNCANCELLABLE_KEYS.includes(key) || !caught.has(actors[key])) continue;
+		const action = game.actions[key] || {};
+		const role = key.startsWith(USURP_PREFIX) ? key.slice(USURP_PREFIX.length) : stageFor(key)?.role || key;
+		if (role === 'Dormeur' && action.target) unsilence(action.target);
+		if (role === 'Pyromane') {
+			if (action.ignite) game.doused = [...new Set([...(game.doused || []), ...(action.targets || [])])].filter(name => !(action.fresh && name === action.target));
+			else if (action.fresh) game.doused = (game.doused || []).filter(name => name !== action.target);
+		}
+		if (role === JOKER && action.target && isObj(game.joker)) game.joker.recruits = (game.joker.recruits || []).filter(name => name !== action.target);
+		if (role === 'Usurpateur') Object.keys(game.actions).filter(other => other.startsWith(USURP_PREFIX)).forEach(other => {
+			if (other.slice(USURP_PREFIX.length) === 'Dormeur' && game.actions[other]?.target) unsilence(game.actions[other].target);
+			delete game.actions[other];
+		});
+		delete game.actions[key];
+		cancelled.push(`${actors[key]} (${role})`);
+	}
+	if (game.actions.Loups?.saved && caught.has(actors['Loups:saved'])) { game.actions.Loups.saved = false; cancelled.push(`${actors['Loups:saved']} (potion de vie)`); }
+	if (cancelled.length) recordAudit(`Baba Yaga annule les pouvoirs de cette nuit : ${[...new Set(cancelled)].join(', ')}.`);
 }
 function applyRoleDeathEffects(game, name) {
 	if (game.mayor === name && !game.pendingMayor) game.pendingMayor = name;
@@ -1622,7 +1766,7 @@ function applyRoleDeathEffects(game, name) {
 		if (freed.length) game.history.unshift(`La maison de Baba Yaga s’effondre : ${freed.join(' et ')} ${freed.length > 1 ? 'sont libérés' : 'est libéré(e)'}.`);
 	}
 	for (const [player, role] of Object.entries(game.assignments)) {
-		if (role === 'Enfant sauvage' && game.actions['Enfant sauvage']?.model === name && isAlive(player)) {
+		if (role === 'Enfant sauvage' && roleActions(game, 'Enfant sauvage').some(item => item.model === name && (!item.player || item.player === player)) && isAlive(player)) {
 			game.assignments[player] = 'Loup-garou';
 			game.history.unshift(`${player}, dont le modèle est mort, rejoint la meute.`);
 		}
@@ -1720,7 +1864,7 @@ function endDayVote() {
 	const game = data.game;
 	game.tieBreak = null;
 	if (checkWinner()) return;
-	game.phase = 'night'; game.round++; game.stage = 0; game.votes = {}; game.actions = {}; game.silenced = null; game.nightStages = getNightStages(game).map(stage => stage.role); save(); render();
+	game.phase = 'night'; game.round++; game.stage = 0; game.votes = {}; game.actions = {}; game.nightActors = {}; game.silenced = null; game.silencedExtra = []; game.nightStages = buildNightStages(game); save(); render();
 }
 function hunterShot(target) {
 	if (shouldSendIntent()) return sendIntent('hunterShot', [target]);
@@ -1810,9 +1954,9 @@ function restartGame() {
 	game.status = 'lobby'; game.phase = 'lobby'; game.round = 0; game.stage = 0;
 	game.roles = Object.fromEntries(Object.keys(ROLE_INFO).map(role => [role, 0]));
 	game.assignments = {}; game.dead = []; game.votes = {}; game.mayor = null;
-	game.actions = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
-	game.lovers = []; game.potions = { save: true, kill: true }; game.nightStages = [];
-	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.doused = []; game.swallowed = []; game.babaAccused = null; game.resumeVote = null; game.protectedLastRound = null;
+	game.actions = {}; game.nightActors = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
+	game.lovers = []; game.potions = { save: true, kill: true }; game.potionsBy = {}; game.stagePlayers = {}; game.protectedLastBy = {}; game.nightStages = [];
+	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.silencedExtra = []; game.doused = []; game.swallowed = []; game.babaAccused = null; game.resumeVote = null; game.protectedLastRound = null;
 	game.ancientSaved = false; game.infectionUsed = false; game.joker = null; game.rivals = null; game.villagePowersLost = false; game.aliveBefore = null;
 	save(); render(); toast('La partie est prête à être relancée.');
 }
@@ -1895,8 +2039,8 @@ function renderGame() {
 		return `<section class="panel"><h3>Succession du maire</h3><p class="muted">Le maire ${esc(game.pendingMayor)} est mort. Il désigne son successeur parmi les vivants.</p>${controls}</section>`;
 	}
 	const ownRole = game.assignments[data.currentUser];
-	const voyantResult = ownRole === 'Voyante' ? game.actions.Voyante : ownRole === WOLF_SEER && game.actions[WOLF_SEER]?.target ? game.actions[WOLF_SEER] : null;
-	const voyeurResult = ownRole === 'Voyeur' ? game.actions.Voyeur : null;
+	const voyantResult = ownRole === 'Voyante' ? ownAction(game, 'Voyante', data.currentUser) : ownRole === WOLF_SEER && ownAction(game, WOLF_SEER, data.currentUser)?.target ? ownAction(game, WOLF_SEER, data.currentUser) : null;
+	const voyeurResult = ownRole === 'Voyeur' ? ownAction(game, 'Voyeur', data.currentUser) : null;
 	const usurpation = ownRole === 'Usurpateur' ? game.actions.Usurpateur : null;
 	const clan = jokerClan(game);
 	const shielded = jokerShield(game);
@@ -1906,7 +2050,8 @@ function renderGame() {
 		+ (ownRole === RIVAL ? `<p>${esc(rivalNote(game, data.currentUser))}</p>` : '');
 	const jokerNote = coupleNote + (inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieves' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieves' : 'Phantom Thieves découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan && playerTeam(game, data.currentUser) === 'thieves' ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '');
 	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
-	const silenceNote = game.silenced && (canManage() || game.silenced === data.currentUser) ? `<p class="notice">${game.silenced === data.currentUser ? 'Le Dormeur t’a empêché de parler' : `${esc(game.silenced)} ne peut pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
+	const muted = silencedList(game);
+	const silenceNote = muted.length && (canManage() || muted.includes(data.currentUser)) ? `<p class="notice">${muted.includes(data.currentUser) ? 'Le Dormeur t’a empêché de parler' : `${muted.map(esc).join(', ')} ${muted.length > 1 ? 'ne peuvent' : 'ne peut'} pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
 	const swallowedNow = game.status === 'playing' && game.phase !== 'night' ? swallowedList(game) : [];
 	const swallowNote = swallowedNow.length ? `<p class="notice">${swallowedNow.includes(data.currentUser) ? 'Tu es avalé(e) par la maison de Baba Yaga : tu ne peux ni parler ni voter, seulement observer.' : `Avalé(e) par la maison de Baba Yaga : <strong>${swallowedNow.map(esc).join(', ')}</strong>. Ne peut ni parler ni voter.`}</p>` : '';
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
@@ -2006,7 +2151,9 @@ function sandboxActor() {
 	if (game.phase !== 'night') return { name: sandbox.gm, label: 'Le MJ fait avancer la partie' };
 	const stage = currentStages()[game.stage];
 	if (!stage) return { name: sandbox.gm, label: 'Le MJ annonce le matin' };
-	if (stage.gmOnly) return { name: sandbox.gm, label: `${stage.role} (géré par le MJ)` };
+	if (stage.gmOnly) return { name: sandbox.gm, label: `${stageName(game, stage)} (géré par le MJ)` };
+	if (stageBlocked(game, stage)) return { name: sandbox.gm, label: `${stageName(game, stage)} : avalé(e) par Baba Yaga, le MJ peut passer` };
+	if (stage.slot) { const holder = stagePlayer(game, stage); return { name: holder && isAlive(holder) ? holder : sandbox.gm, label: `${stage.role} ${stage.slot} : ${holder || 'absent'}` }; }
 	if (stage.echo) { const thief = game.actions.Usurpateur?.player; return { name: thief && isAlive(thief) ? thief : sandbox.gm, label: `${stage.label} : ${thief || 'absent'}` }; }
 	const roles = stage.roles || [stage.role];
 	const name = stage.role === JOKER_CLAN ? jokerNightTeam(game).find(isAlive) : game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
@@ -2185,8 +2332,8 @@ function sandboxPhase(phase) {
 		if (game.status === 'lobby') return;
 		game.status = 'playing'; game.pendingHunter = null; game.pendingMayor = null; game.stage = 0; game.votes = {}; game.tieBreak = null;
 		if (phase === 'night') {
-			game.round = (game.round || 0) + 1; game.actions = {}; game.silenced = null;
-			game.nightStages = getNightStages(game).map(stage => stage.role);
+			game.round = (game.round || 0) + 1; game.actions = {}; game.nightActors = {}; game.silenced = null; game.silencedExtra = [];
+			game.nightStages = buildNightStages(game);
 			game.history.unshift(`[Test] Saut à la nuit ${game.round}.`);
 		} else {
 			game.history.unshift(`[Test] Saut à : ${{ election: 'élection du maire', day: 'jour', vote: 'vote du village' }[phase]}.`);
@@ -2196,8 +2343,8 @@ function sandboxPhase(phase) {
 }
 function sandboxSet(key, value) {
 	sandboxEdit(game => {
-		if (key === 'potion-save') game.potions.save = value;
-		if (key === 'potion-kill') game.potions.kill = value;
+		if (key === 'potion-save') { game.potions.save = value; Object.values(game.potionsBy || {}).forEach(item => { item.save = value; }); }
+		if (key === 'potion-kill') { game.potions.kill = value; Object.values(game.potionsBy || {}).forEach(item => { item.kill = value; }); }
 		if (key === 'infection') game.infectionUsed = !value;
 		if (key === 'ancient') game.ancientSaved = !value;
 	});
@@ -2366,8 +2513,8 @@ function adminUndoLast() {
 }
 function startNextNight(game) {
 	game.phase = 'night'; game.status = 'playing'; game.round = (game.round || 0) + 1; game.stage = 0; game.votes = {};
-	game.actions = {}; game.silenced = null; game.pendingHunter = null; game.pendingMayor = null; game.tieBreak = null;
-	game.nightStages = getNightStages(game).map(stage => stage.role);
+	game.actions = {}; game.nightActors = {}; game.silenced = null; game.silencedExtra = []; game.pendingHunter = null; game.pendingMayor = null; game.tieBreak = null;
+	game.nightStages = buildNightStages(game);
 }
 function adminCurrentTurn(game) {
 	if (game.status === 'ended') return { label: 'Partie terminée' };
@@ -2375,7 +2522,7 @@ function adminCurrentTurn(game) {
 	if (game.pendingMayor) return { label: `Succession du maire (${game.pendingMayor})`, skip: 'Passer (pas de nouveau maire)' };
 	if (game.phase === 'night') {
 		const stage = currentStages()[game.stage];
-		return stage ? { label: `Nuit ${game.round} · tour : ${stage.role}`, skip: `Passer le tour : ${stage.role}` } : { label: `Nuit ${game.round} · tous les rôles ont agi`, skip: 'Annoncer le matin (résoudre la nuit)' };
+		return stage ? { label: `Nuit ${game.round} · tour : ${stageName(game, stage)}`, skip: `Passer le tour : ${stageName(game, stage)}` } : { label: `Nuit ${game.round} · tous les rôles ont agi`, skip: 'Annoncer le matin (résoudre la nuit)' };
 	}
 	if (game.phase === 'election') return { label: 'Élection du maire', skip: 'Passer l’élection (pas de maire)' };
 	if (game.phase === 'day') return { label: `Jour ${game.round} · discussion`, skip: 'Ouvrir le vote du village' };
@@ -2390,7 +2537,7 @@ function adminSkip() {
 	if (game.pendingMayor) return adminEdit('Passe la succession du maire.', current => { current.history.unshift(`${current.pendingMayor} ne désigne pas de successeur : le village n’a plus de maire.`); current.pendingMayor = null; current.mayor = null; resumeAfterDeath(); });
 	if (game.phase === 'night') {
 		const stage = currentStages()[game.stage];
-		if (stage) return adminEdit(`Passe le tour de ${stage.role}.`, current => { current.stage++; });
+		if (stage) return adminEdit(`Passe le tour de ${stageName(game, stage)}.`, current => { current.stage++; });
 		return adminEdit('Annonce le matin.', () => { finishNight(); });
 	}
 	if (game.phase === 'election') return adminEdit('Passe l’élection du maire.', current => { current.phase = 'day'; current.stage = 0; current.votes = {}; current.history.unshift('L’élection est annulée : le village n’a pas de maire pour le moment.'); });
@@ -2400,7 +2547,7 @@ function adminSkip() {
 function adminGoStage(index) {
 	const game = data.game;
 	if (game?.phase !== 'night' || !currentStages()[index]) return;
-	adminEdit(`Va au tour de ${currentStages()[index].role}.`, current => { current.stage = index; current.pendingHunter = null; });
+	adminEdit(`Va au tour de ${stageName(game, currentStages()[index])}.`, current => { current.stage = index; current.pendingHunter = null; });
 }
 function adminPhase(phase) {
 	const labels = { night: 'nuit suivante', 'night-restart': 'recommencer cette nuit', election: 'élection du maire', day: 'jour (discussion)', vote: 'vote du village' };
@@ -2410,8 +2557,8 @@ function adminPhase(phase) {
 		if (phase === 'night') { startNextNight(game); game.history.unshift(`La nuit ${game.round} tombe sur le village.`); return; }
 		if (phase === 'night-restart') {
 			game.round = Math.max(1, game.round || 0);
-			game.phase = 'night'; game.actions = {};
-			game.nightStages = getNightStages(game).map(stage => stage.role);
+			game.phase = 'night'; game.actions = {}; game.nightActors = {};
+			game.nightStages = buildNightStages(game);
 			game.history.unshift(`La nuit ${game.round} recommence.`);
 			return;
 		}
@@ -2427,12 +2574,12 @@ function adminTriggerStage() {
 	adminEdit(`Réveille : ${role}.`, current => {
 		current.status = 'playing'; current.pendingHunter = null;
 		if (current.phase !== 'night') {
-			current.phase = 'night'; current.round = Math.max(1, current.round || 0); current.actions = {}; current.votes = {};
+			current.phase = 'night'; current.round = Math.max(1, current.round || 0); current.actions = {}; current.nightActors = {}; current.votes = {};
 			current.nightStages = [role]; current.stage = 0;
 			current.history.unshift(`Événement spécial : ${role} se réveille.`);
 			return;
 		}
-		if (!Array.isArray(current.nightStages)) current.nightStages = currentStages().map(stage => stage.role);
+		if (!Array.isArray(current.nightStages)) current.nightStages = currentStages().map(stage => stage.id);
 		const existing = current.nightStages.indexOf(role);
 		if (existing >= 0) {
 			current.stage = existing;
@@ -2484,7 +2631,7 @@ function adminPlayerEvent(name = document.getElementById('admin-event-player')?.
 			const lovers = current.lovers || [];
 			current.lovers = lovers.includes(name) ? lovers.filter(player => player !== name) : [...lovers, name];
 		},
-		silence: current => { current.silenced = current.silenced === name ? null : name; },
+		silence: current => { if (silencedList(current).includes(name)) { if (current.silenced === name) current.silenced = null; current.silencedExtra = (current.silencedExtra || []).filter(player => player !== name); } else if (!current.silenced) current.silenced = name; else current.silencedExtra = [...(current.silencedExtra || []), name]; },
 		douse: current => {
 			const doused = current.doused || [];
 			current.doused = doused.includes(name) ? doused.filter(player => player !== name) : [...doused, name];
@@ -2512,8 +2659,8 @@ function adminVillageEvent(kind = document.getElementById('admin-village-event')
 		'revive-all': ['Ranime tout le monde', current => { current.dead = []; current.pendingHunter = null; current.pendingMayor = null; current.history.unshift('Miracle : tous les villageois reviennent à la vie !'); }],
 		'refresh-stages': ['Recalcule l’ordre de la nuit', current => {
 			if (current.phase !== 'night') return false;
-			const role = currentStages()[current.stage]?.role;
-			current.nightStages = getNightStages(current).map(stage => stage.role);
+			const role = currentStages()[current.stage]?.id;
+			current.nightStages = buildNightStages(current);
 			current.stage = Math.max(0, role ? current.nightStages.indexOf(role) : 0);
 		}],
 		winner: ['Vérifie les conditions de victoire', () => { if (!asManager(() => checkWinner())) { toast('Personne n’a encore gagné.'); return false; } }]
@@ -2529,11 +2676,11 @@ function adminSetPower(key, value) {
 	const labels = { 'potion-save': 'potion de vie', 'potion-kill': 'potion de mort', infection: 'infection', ancient: 'vie en plus de l’Ancien', salvateur: 'Salvateur libre' };
 	adminEdit(`${labels[key] || key} : ${value ? 'disponible' : 'utilisé'}.`, game => {
 		game.potions = game.potions || { save: true, kill: true };
-		if (key === 'potion-save') game.potions.save = value;
-		if (key === 'potion-kill') game.potions.kill = value;
+		if (key === 'potion-save') { game.potions.save = value; Object.values(game.potionsBy || {}).forEach(item => { item.save = value; }); }
+		if (key === 'potion-kill') { game.potions.kill = value; Object.values(game.potionsBy || {}).forEach(item => { item.kill = value; }); }
 		if (key === 'infection') game.infectionUsed = !value;
 		if (key === 'ancient') game.ancientSaved = !value;
-		if (key === 'salvateur' && value) game.protectedLastRound = null;
+		if (key === 'salvateur' && value) { game.protectedLastRound = null; game.protectedLastBy = {}; }
 	});
 }
 function adminTogglePause() {
@@ -2571,13 +2718,13 @@ function adminGameTab() {
 	const turn = adminCurrentTurn(game);
 	const alive = game.players.filter(isAlive);
 	const playerOptions = game.players.map(name => `<option value="${esc(name)}">${esc(name)}${isAlive(name) ? '' : ' (mort)'}</option>`).join('');
-	const stages = game.phase === 'night' ? currentStages().map((stage, index) => `<button class="btn btn-small ${index === game.stage ? 'btn-primary' : ''}" onclick="adminGoStage(${index})">${index + 1}. ${esc(stage.role)}</button>`).join('') : '';
+	const stages = game.phase === 'night' ? currentStages().map((stage, index) => `<button class="btn btn-small ${index === game.stage ? 'btn-primary' : ''}" onclick="adminGoStage(${index})">${index + 1}. ${esc(stageName(game, stage))}</button>`).join('') : '';
 	const voting = ['election', 'vote'].includes(game.phase) && !game.pendingHunter;
 	const tally = voting ? voteTally() : [];
 	const votes = voting ? `<p class="player-meta">${Object.keys(game.votes).length} vote(s) sur ${alive.length} : ${tally.map(([name, count]) => `${esc(name)} (${count})`).join(', ') || 'aucun'}</p><button class="btn btn-small" onclick="adminEdit('${game.phase === 'election' ? 'Clôt l’élection.' : 'Dépouille les votes.'}', () => { asManager(() => ${game.phase === 'election' ? 'resolveElection' : 'resolveDayVote'}()); })">${game.phase === 'election' ? 'Clore l’élection' : 'Dépouiller les votes'}</button>` : '';
 	const toggle = (key, label, on) => `<label class="debug-check"><input type="checkbox" ${on ? 'checked' : ''} onchange="adminSetPower('${key}', this.checked)"> ${label}</label>`;
 	const roleOptions = current => Object.keys(ROLE_INFO).map(role => `<option value="${esc(role)}" ${role === current ? 'selected' : ''}>${esc(role)}</option>`).join('');
-	const tags = name => [game.mayor === name ? 'maire' : '', (game.lovers || []).includes(name) ? '♥' : '', game.silenced === name ? 'muet' : '', (game.doused || []).includes(name) ? 'essence' : '', isSwallowed(game, name) ? 'avalé(e)' : '', game.pendingHunter === name ? 'tir en attente' : ''].filter(Boolean).join(' · ');
+	const tags = name => [game.mayor === name ? 'maire' : '', (game.lovers || []).includes(name) ? '♥' : '', silencedList(game).includes(name) ? 'muet' : '', (game.doused || []).includes(name) ? 'essence' : '', isSwallowed(game, name) ? 'avalé(e)' : '', game.pendingHunter === name ? 'tir en attente' : ''].filter(Boolean).join(' · ');
 	const rows = game.players.map(name => `<div class="debug-player ${isAlive(name) ? '' : 'is-dead'}"><span class="player-name">${esc(name)}${tags(name) ? `<small class="player-meta"> · ${esc(tags(name))}</small>` : ''}</span><select aria-label="Rôle de ${esc(name)}" onchange="adminSetRole(${jsArg(name)}, this.value)">${game.assignments[name] ? '' : '<option value="" selected>Sans rôle</option>'}${roleOptions(game.assignments[name])}</select><button class="btn btn-small ${isAlive(name) ? 'btn-danger' : ''}" onclick="adminPlayerEvent(${jsArg(name)}, '${isAlive(name) ? 'kill' : 'revive'}')">${isAlive(name) ? 'Tuer' : 'Ranimer'}</button></div>`).join('');
 	const masterOptions = (sandbox ? [] : onlineUsers()).filter(name => !game.players.includes(name) && name !== game.gameMaster).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
 	const stageRoles = NIGHT_ORDER.map(stage => `<option value="${esc(stage.role)}">${esc(stage.role)}</option>`).join('');
