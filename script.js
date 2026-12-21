@@ -10,6 +10,10 @@ const FIREBASE_CONFIG = {
 const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/13.4.0/';
 const EMAIL_DOMAIN = 'example.com';
 const THEME_KEY = 'la-veillee-theme-v1';
+const ADMIN_VIEW_KEY = 'la-veillee-admin-view-v1';
+let adminView = localStorage.getItem(ADMIN_VIEW_KEY) === '1';
+let adminForce = 0;
+let playerPreview = false;
 const SET_KEYS = new Set(['players', 'dead', 'lovers', 'doused', 'swallowed', 'candidates']);
 const MAX_OPS_PER_SYNC = 250;
 const ROLE_INFO = {
@@ -387,6 +391,7 @@ function finishReceive(changed) {
 	if (first) { booting = false; render(); } else if (changed) renderRemote();
 }
 function save() {
+	if (playerPreview) return;
 	if (sandbox) return sandboxSave();
 	if (!uid) return;
 	if (!isAuthority()) { data.game = clone(base); return; }
@@ -515,6 +520,7 @@ function projectView(game, name) {
 		if (copier && copier !== name) { view.actions.Usurpateur = clone(actions.Usurpateur); view.assignments[copier] = 'Usurpateur'; }
 	}
 	if (game.feedback?.[name]) view.feedback = clone(game.feedback[name]);
+	if (game.observations?.[name]) view.observations = { [name]: clone(game.observations[name]) };
 	return view;
 }
 function publishProjections(game) {
@@ -635,7 +641,9 @@ function toggleTheme() { setTheme(document.documentElement.dataset.theme === 'da
 function esc(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
 function jsArg(value) { return esc(JSON.stringify(String(value ?? ''))); }
 function user() { return data.users.find(item => item.username === data.currentUser) || null; }
-function isAdmin() { return !sandbox && Boolean(user()?.admin); }
+function isAdmin() { return !sandbox && Boolean(user()?.admin) && (adminView || adminForce > 0); }
+function asAdmin(action) { adminForce++; try { return action(); } finally { adminForce--; } }
+function setAdminView(on) { adminView = Boolean(on); localStorage.setItem(ADMIN_VIEW_KEY, adminView ? '1' : '0'); render(); toast(adminView ? 'Vue admin activée.' : 'Vue admin désactivée : tu vois le site comme un joueur.'); }
 function realAdmin() { return !intentRun && isAdminUid(uid); }
 function isBanned() { return Boolean(uid && bannedUids[uid]) && !realAdmin(); }
 function blockedByPause() { if (!data.game?.paused || realAdmin()) return false; toast('La partie est en pause.'); return true; }
@@ -1310,6 +1318,12 @@ function noteActor(game, key, actor) {
 	if (!isObj(game.nightActors)) game.nightActors = {};
 	game.nightActors[key] = actor;
 }
+function rememberObservation(game, seer, target) {
+	if (!seer || !target) return;
+	if (!isObj(game.observations)) game.observations = {};
+	const list = (game.observations[seer] || []).filter(item => !(item.round === game.round && item.target === target));
+	game.observations[seer] = [{ round: game.round, target, role: game.assignments[target] || null }, ...list];
+}
 function silencedList(game) { return [game.silenced, ...(game.silencedExtra || [])].filter(Boolean); }
 function isSilenced(game, name) { return silencedList(game).includes(name); }
 function canVote(game, name) { return game.players.includes(name) && isAlive(name) && !isSwallowed(game, name) && !isSilenced(game, name); }
@@ -1569,7 +1583,6 @@ function nightActionApply(game, role, decision, holder) {
 		const player = holder;
 		if (!player || !decision) return fail('Le MJ doit décider si Doduick survit.');
 		game.actions[role] = { player, survives: decision === 'alive' };
-		if (!game.actions[role].survives) game.history.unshift('Le MJ décide que Doduick ne survit pas à la nuit.');
 	} else if (role === WOLF_SEER) {
 		if (decision === 'renounce') {
 			const player = data.currentUser;
@@ -1581,12 +1594,14 @@ function nightActionApply(game, role, decision, holder) {
 			const target = document.getElementById('night-target').value;
 			if (!target || target === data.currentUser) return fail('Choisis un autre joueur.');
 			game.actions[role] = { target, role: game.assignments[target] };
+			rememberObservation(game, data.currentUser, target);
 			toast(`${target} est ${game.assignments[target]}.`);
 		}
 	} else if (role === 'Voyante') {
 		const target = document.getElementById('night-target').value;
 		if (target === data.currentUser) return fail('La Voyante ne peut pas observer son propre rôle.');
 		game.actions.Voyante = { target, role: game.assignments[target] };
+		rememberObservation(game, data.currentUser, target);
 		toast(`${target} est ${game.assignments[target]}.`);
 	} else if (role === 'Loups-garous') {
 		const target = document.getElementById('night-target').value;
@@ -1633,7 +1648,6 @@ function nightActionApply(game, role, decision, holder) {
 		if (target && target === data.currentUser) return fail('La Sorcière ne peut pas utiliser sa potion de mort sur elle-même.');
 		if (target && !witchPotions(game, holder || data.currentUser).kill) return fail('Ta potion de mort est déjà utilisée.');
 		game.actions.Sorcière = { player: holder || data.currentUser, target: target || null };
-		if (target) game.history.unshift(`La sorcière a utilisé sa potion de mort contre ${target}.`);
 	}
 	return true;
 }
@@ -1873,7 +1887,7 @@ function applyRoleDeathEffects(game, name) {
 		const heartbroken = game.lovers.filter(player => player !== name && game.players.includes(player) && isAlive(player));
 		heartbroken.forEach(player => {
 			game.dead.push(player);
-			game.history.unshift(`${player} meurt de chagrin après la mort de ${name}.`);
+			game.history.unshift(`${player} est mort(e).`);
 			if (isHunter(game, player) && !game.pendingHunter) game.pendingHunter = player;
 			applyRoleDeathEffects(game, player);
 		});
@@ -1969,7 +1983,7 @@ function hunterShot(target) {
 	if (!data.game.pendingHunter || (data.currentUser !== data.game.pendingHunter && !canManage()) || blockedByPause()) return;
 	data.game.pendingHunter = null;
 	if (target && isAlive(target)) {
-		markAliveBefore(data.game); data.game.dead.push(target); data.game.history.unshift(`Le dernier tir du chasseur élimine ${target}.`); applyRoleDeathEffects(data.game, target);
+		markAliveBefore(data.game); data.game.dead.push(target); data.game.history.unshift(`${target} est mort(e).`); applyRoleDeathEffects(data.game, target);
 		if (isHunter(data.game, target) && !data.game.pendingHunter) data.game.pendingHunter = target;
 	}
 	resumeAfterDeath();
@@ -2054,7 +2068,7 @@ function restartGame() {
 	game.roles = Object.fromEntries(Object.keys(ROLE_INFO).map(role => [role, 0]));
 	game.assignments = {}; game.dead = []; game.votes = {}; game.mayor = null;
 	game.actions = {}; game.nightActors = {}; game.history = ['La partie a été relancée. Configure les rôles pour recommencer.']; game.auditHistory = [];
-	game.lovers = []; game.potions = { save: true, kill: true }; game.potionsBy = {}; game.stagePlayers = {}; game.protectedLastBy = {}; game.nightStages = [];
+	game.lovers = []; game.potions = { save: true, kill: true }; game.potionsBy = {}; game.observations = {}; game.stagePlayers = {}; game.protectedLastBy = {}; game.nightStages = [];
 	game.pendingHunter = null; game.pendingMayor = null; game.silenced = null; game.silencedExtra = []; game.doused = []; game.swallowed = []; game.babaAccused = null; game.resumeVote = null; game.protectedLastRound = null;
 	game.ancientSaved = false; game.infectionUsed = false; game.joker = null; game.rivals = null; game.villagePowersLost = false; game.aliveBefore = null;
 	save(); render(); toast('La partie est prête à être relancée.');
@@ -2074,7 +2088,7 @@ function showGameHistory() {
 function topbar() {
 	const area = document.getElementById('top-actions');
 	const theme = themeLabel(document.documentElement.dataset.theme);
-	area.innerHTML = `<button id="theme-toggle" class="btn btn-quiet btn-small theme-toggle" onclick="toggleTheme()" aria-label="${document.documentElement.dataset.theme === 'dark' ? 'Activer le thème clair' : 'Activer le thème sombre'}">${theme}</button>${uid && connectionLost && !booting ? '<span class="identity sync-off" title="Nouvelle tentative automatique">Connexion perdue…</span>' : ''}${user() && realAdmin() && !booting ? `<button class="btn btn-small admin-toggle" onclick="openAdmin()" aria-haspopup="dialog">Admin</button>` : ''}${user() ? `<span class="identity">${isAdmin() ? 'Administrateur · ' : ''}${esc(data.currentUser)}</span><button class="btn btn-quiet btn-small" onclick="logout()">Déconnexion</button>` : ''}`;
+	area.innerHTML = `<button id="theme-toggle" class="btn btn-quiet btn-small theme-toggle" onclick="toggleTheme()" aria-label="${document.documentElement.dataset.theme === 'dark' ? 'Activer le thème clair' : 'Activer le thème sombre'}">${theme}</button>${uid && connectionLost && !booting ? '<span class="identity sync-off" title="Nouvelle tentative automatique">Connexion perdue…</span>' : ''}${user() && realAdmin() && !booting ? `<button class="btn btn-small admin-toggle ${adminView ? 'is-on' : ''}" onclick="openAdmin()" aria-haspopup="dialog">Admin</button>` : ''}${user() ? `<span class="identity">${isAdmin() ? 'Administrateur · ' : ''}${esc(data.currentUser)}</span><button class="btn btn-quiet btn-small" onclick="logout()">Déconnexion</button>` : ''}`;
 }
 function renderBoot() {
 	const actions = bootError ? `<div class="top-actions"><button class="btn btn-primary" onclick="location.reload()">Recharger</button>${uid ? '<button class="btn btn-quiet" onclick="fb.signOut(fb.auth)">Revenir à l’écran de connexion</button>' : ''}</div>` : '';
@@ -2128,7 +2142,8 @@ function renderGame() {
 	const game = data.game;
 	if (game.pendingHunter) {
 		const options = game.players.filter(name => isAlive(name) && name !== game.pendingHunter).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-		const hunterControls = data.currentUser === game.pendingHunter ? `<select id="hunter-target"><option value="">Ne tirer sur personne</option>${options}</select><button class="btn btn-primary full" style="margin-top:10px" onclick="hunterShot(document.getElementById('hunter-target').value)">Confirmer le tir</button>` : canManage() ? `<p class="notice">En attente du choix de ${esc(game.pendingHunter)}.</p><button class="btn btn-quiet full" onclick="hunterShot('')">Continuer sans tir</button>` : '<p class="notice">Le Chasseur choisit sa cible.</p>';
+		const hunterControls = data.currentUser === game.pendingHunter ? `<select id="hunter-target"><option value="">Ne tirer sur personne</option>${options}</select><button class="btn btn-primary full" style="margin-top:10px" onclick="hunterShot(document.getElementById('hunter-target').value)">Confirmer le tir</button>` : canManage() ? `<p class="notice">En attente du choix de ${esc(game.pendingHunter)}.</p><button class="btn btn-quiet full" onclick="hunterShot('')">Continuer sans tir</button>` : '<p class="notice">Le maître du jeu termine une action. Patiente un instant.</p>';
+		if (data.currentUser !== game.pendingHunter && !canManage()) return `<section class="panel"><h3>Un instant…</h3>${hunterControls}</section>`;
 		return `<section class="panel"><h3>Dernier tir du chasseur</h3><p class="muted">${esc(game.pendingHunter)} peut entraîner un joueur avec lui.</p>${hunterControls}</section>`;
 	}
 	if (game.pendingMayor && game.status === 'playing') {
@@ -2140,6 +2155,9 @@ function renderGame() {
 	const ownRole = game.assignments[data.currentUser];
 	const voyantResult = ownRole === 'Voyante' ? ownAction(game, 'Voyante', data.currentUser) : ownRole === WOLF_SEER && ownAction(game, WOLF_SEER, data.currentUser)?.target ? ownAction(game, WOLF_SEER, data.currentUser) : null;
 	const voyeurResult = ownRole === 'Voyeur' ? ownAction(game, 'Voyeur', data.currentUser) : null;
+	const observations = (game.observations?.[data.currentUser] || []).filter(item => item && item.target);
+	const seerList = observations.length ? observations : voyantResult ? [{ round: game.round, target: voyantResult.target, role: voyantResult.role }] : [];
+	const seerPanel = seerList.length && [WOLF_SEER, 'Voyante'].includes(ownRole) || observations.length ? `<div class="seer-results"><div class="eyebrow">Rôles que tu as observés</div>${seerList.map((item, index) => `<div class="seer-result ${index === 0 && item.round === game.round ? 'latest' : ''}"><span>${esc(item.target)}</span><b>${esc(item.role || 'non attribué')}</b><small>Nuit ${esc(item.round)}${game.players.includes(item.target) && !isAlive(item.target) ? ' · mort(e)' : ''}</small></div>`).join('')}</div>` : '';
 	const usurpation = ownRole === 'Usurpateur' ? game.actions.Usurpateur : null;
 	const clan = jokerClan(game);
 	const shielded = jokerShield(game);
@@ -2148,7 +2166,7 @@ function renderGame() {
 	const coupleNote = (game.players.includes(data.currentUser) && playerTeam(game, data.currentUser) === 'couple' ? `<p>L’amour passe avant tout : tu quittes ton camp, tu joues pour ton couple et tu gagnes seulement avec lui. Tes amoureux : <strong>${partners.map(esc).join(', ')}</strong>.</p>` : '')
 		+ (ownRole === RIVAL ? `<p>${esc(rivalNote(game, data.currentUser))}</p>` : '');
 	const jokerNote = coupleNote + (inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieves' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieves' : 'Phantom Thieves découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan && playerTeam(game, data.currentUser) === 'thieves' ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '');
-	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
+	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${seerPanel}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
 	const muted = silencedList(game);
 	const silenceNote = muted.length && (canManage() || muted.includes(data.currentUser)) ? `<p class="notice">${muted.includes(data.currentUser) ? 'Le Dormeur t’a empêché de parler' : `${muted.map(esc).join(', ')} ${muted.length > 1 ? 'ne peuvent' : 'ne peut'} pas parler`} ni voter pendant ce tour.</p>` : '';
 	const swallowedNow = game.status === 'playing' && game.phase !== 'night' ? swallowedList(game) : [];
@@ -2593,7 +2611,7 @@ function announcementBanner() {
 	return `<div class="announce-banner" role="status"><div><div class="eyebrow">Annonce de l’administrateur</div><p>${esc(announcement.text)}</p></div><button class="btn btn-quiet btn-small" onclick="dismissAnnouncement()" aria-label="Masquer l’annonce">✕</button></div>`;
 }
 function asManager(action) {
-	if (!sandbox) return action();
+	if (!sandbox) return asAdmin(action);
 	const viewer = data.currentUser;
 	data.currentUser = sandbox.gm;
 	try { return action(); } finally { data.currentUser = viewer; }
@@ -2601,7 +2619,7 @@ function asManager(action) {
 function adminEdit(label, change) {
 	if (!realAdmin() || !data.game) return;
 	const before = clone(data.game);
-	if (change(data.game) === false) return;
+	if (asAdmin(() => change(data.game)) === false) return;
 	if (!sandbox) { adminUndo.push(before); if (adminUndo.length > ADMIN_UNDO_LIMIT) adminUndo.shift(); }
 	if (label && data.game) recordAudit(`[Admin] ${label}`);
 	save(); render();
@@ -2900,7 +2918,7 @@ function renderAdminDialog() {
 		document.body.append(dialog);
 	}
 	const body = adminState.tab === 'accounts' ? adminAccountsTab() : adminState.tab === 'announce' ? adminAnnounceTab() : adminGameTab();
-	const html = `<form method="dialog"><button class="btn btn-quiet btn-small dialog-close" aria-label="Fermer">✕</button></form><div class="eyebrow">Administration${sandbox ? ' · mode test' : ''}</div><h2>Menu admin</h2>${adminTabs()}<div class="admin-body">${body}</div>`;
+	const html = `<form method="dialog"><button class="btn btn-quiet btn-small dialog-close" aria-label="Fermer">✕</button></form><div class="eyebrow">Administration${sandbox ? ' · mode test' : ''}</div><h2>Menu admin</h2>${sandbox ? '' : `<div class="admin-view-switch ${adminView ? 'is-on' : ''}"><div><strong>Vue admin ${adminView ? 'activée' : 'désactivée'}</strong><div class="player-meta">${adminView ? 'Tu vois la table de contrôle, les rôles et les outils de gestion.' : 'Tu vois le site exactement comme un joueur. Ce menu reste disponible.'}</div></div><button class="btn btn-small ${adminView ? '' : 'btn-primary'}" onclick="setAdminView(${!adminView})">${adminView ? 'Désactiver' : 'Activer'}</button></div>`}${adminTabs()}<div class="admin-body">${body}</div>`;
 	if (html !== dialog.dataset.html) {
 		const fields = [...dialog.querySelectorAll('select[id], input[id]:not([type="checkbox"]), textarea[id]')].map(field => [field.id, field.value]);
 		const active = dialog.contains(document.activeElement) ? document.activeElement : null;
@@ -2960,6 +2978,22 @@ async function changeTempPassword(event) {
 function renderBanned() {
 	document.getElementById('app').innerHTML = `<div class="layout layout-single auth-layout"><section class="panel"><div class="eyebrow">Compte suspendu</div><h2>Tu ne peux plus jouer pour le moment</h2><p class="muted">L’administrateur a suspendu ce compte. Contacte-le si tu penses que c’est une erreur.</p><button class="btn btn-primary" onclick="logout()">Déconnexion</button></section></div>`;
 }
+
+function needsPlayerPreview() { return !sandbox && realAdmin() && !adminView && Boolean(data.game) && !isGM(); }
+function playerProjection(game, name) {
+	const pub = parseGame(JSON.stringify(projectPublic(game)));
+	const view = parseGame(JSON.stringify(projectView(game, name)));
+	if (!pub) return null;
+	const projected = { ...clone(VIEW_DEFAULTS), ...pub, ...(view || {}) };
+	projected.assignments = { ...(pub.assignments || {}), ...(view?.assignments || {}) };
+	return projected;
+}
+function renderAsPlayer() {
+	const full = data.game;
+	playerPreview = true;
+	data.game = playerProjection(full, data.currentUser);
+	try { renderLobby(); } finally { data.game = full; playerPreview = false; }
+}
 function render() {
 	if (intentRun) return;
 	if (sandbox && !user()) data.currentUser = sandbox.gm;
@@ -2969,6 +3003,7 @@ function render() {
 	else if (!user()) renderAuth();
 	else if (!sandbox && usersByUid[uid]?.mustChange) renderPasswordChange();
 	else if (isBanned()) renderBanned();
+	else if (needsPlayerPreview()) renderAsPlayer();
 	else renderLobby();
 	renderAdminDialog();
 }

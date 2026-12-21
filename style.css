@@ -310,3 +310,15 @@ textarea:focus { border-color: var(--moss); box-shadow: 0 0 0 2px var(--moss-glo
 .election-timer.urgent { border-color: var(--red); color: var(--red); background: rgba(168, 76, 64, .08); animation: election-pulse 1s ease-in-out infinite; }
 @keyframes election-pulse { 50% { opacity: .65; } }
 @media (prefers-reduced-motion: reduce) { .election-timer.urgent { animation: none; } }
+
+/* Résultats de la Voyante */
+.role-card p strong { display: inline; font: inherit; font-weight: 700; color: var(--ink); margin: 0; }
+.seer-results { display: grid; gap: 6px; margin-top: 12px; }
+.seer-result { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 3px; background: var(--panel); }
+.seer-result span { font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+.seer-result b { color: var(--gold); font: 17px var(--serif); text-align: right; }
+.seer-result small { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+.seer-result.latest { border-color: var(--gold); box-shadow: inset 3px 0 0 var(--gold); }
+.admin-toggle:not(.is-on) { border-color: var(--line, currentColor); color: inherit; background: transparent; }
+.admin-view-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line, currentColor); border-radius: 10px; }
+.admin-view-switch.is-on { border-color: var(--gold); background: var(--gold-wash); }
