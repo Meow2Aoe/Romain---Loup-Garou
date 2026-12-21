@@ -21,6 +21,10 @@
 	--gold-wash: rgba(109, 89, 67, .08);
 	--moss-wash: rgba(69, 69, 69, .07);
 	--footer: #666666;
+	--blue: #2f6293;
+	--blue-wash: rgba(47, 98, 147, .09);
+	--green: #3f7a4c;
+	--green-wash: rgba(63, 122, 76, .09);
 	--serif: Georgia, "Times New Roman", serif;
 	--sans: "Avenir Next", Avenir, "Segoe UI", sans-serif;
 }
@@ -47,6 +51,10 @@
 	--gold-wash: rgba(211, 184, 121, .08);
 	--moss-wash: rgba(180, 180, 180, .07);
 	--footer: #929292;
+	--blue: #8db8e6;
+	--blue-wash: rgba(141, 184, 230, .1);
+	--green: #8fcf9c;
+	--green-wash: rgba(143, 207, 156, .09);
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -268,3 +276,37 @@ textarea:focus { border-color: var(--moss); box-shadow: 0 0 0 2px var(--moss-glo
 .vote-board h3, .vote-board p { margin: 0; }
 .vote-line { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
 .vote-count { color: var(--muted); font-size: 13px; margin-left: 6px; }
+
+/* Élection du maire et vote du village */
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .02em; white-space: nowrap; vertical-align: middle; }
+.badge-mayor { color: var(--gold); background: var(--gold-wash); }
+.badge-candidate { color: var(--blue); background: var(--blue-wash); }
+.badge-me { color: var(--green); background: var(--green-wash); }
+.election-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 0 0 14px; }
+.election-step { border: 1px solid var(--line); padding: 9px; color: var(--muted); font-size: 12px; border-radius: 3px; }
+.election-step.active { color: var(--blue); border-color: var(--blue); background: var(--blue-wash); font-weight: 700; }
+.election-step.done { color: var(--green); border-color: var(--green); }
+.candidate-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.candidate-chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--blue); border-radius: 999px; background: var(--blue-wash); color: var(--blue); font-weight: 700; font-size: 14px; }
+.candidate-chip.is-me { border-color: var(--green); background: var(--green-wash); color: var(--green); }
+.candidacy-status { margin: 0 0 10px; padding: 12px 14px; border-left: 3px solid var(--green); background: var(--green-wash); color: var(--green); font-weight: 650; font-size: 14px; }
+.mayor-rule { margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--gold); border-left-width: 3px; border-radius: 3px; background: var(--gold-wash); color: var(--gold); font-size: 13px; font-weight: 650; }
+.vote-grid .vote-card.is-candidate { border-color: var(--blue); }
+.vote-grid .vote-card.is-candidate small { color: var(--blue); font-weight: 700; }
+.vote-card.is-mayor { border-color: var(--gold); }
+.vote-card.is-mayor small { color: var(--gold); font-weight: 700; }
+.vote-card.selected { background: var(--gold-wash); box-shadow: inset 0 0 0 1px var(--gold); font-weight: 700; }
+.vote-line { display: grid; gap: 4px; }
+.vote-line.leading strong { color: var(--red); }
+.vote-line.leading .vote-count { color: var(--red); font-weight: 700; }
+.vote-bar { height: 5px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
+.vote-bar span { display: block; height: 100%; border-radius: inherit; background: var(--muted); }
+.vote-line.leading .vote-bar span { background: var(--red); }
+.election-board .vote-line.leading strong, .election-board .vote-line.leading .vote-count { color: var(--blue); }
+.election-board .vote-line.leading .vote-bar span { background: var(--blue); }
+.voter-mayor { color: var(--gold); font-weight: 700; }
+.election-timer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--blue); border-left-width: 3px; border-radius: 3px; background: var(--blue-wash); color: var(--blue); font-weight: 650; }
+.election-timer strong { font: 26px var(--serif); font-variant-numeric: tabular-nums; }
+.election-timer.urgent { border-color: var(--red); color: var(--red); background: rgba(168, 76, 64, .08); animation: election-pulse 1s ease-in-out infinite; }
+@keyframes election-pulse { 50% { opacity: .65; } }
+@media (prefers-reduced-motion: reduce) { .election-timer.urgent { animation: none; } }

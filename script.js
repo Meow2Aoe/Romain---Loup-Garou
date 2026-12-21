@@ -10,7 +10,7 @@ const FIREBASE_CONFIG = {
 const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/13.4.0/';
 const EMAIL_DOMAIN = 'example.com';
 const THEME_KEY = 'la-veillee-theme-v1';
-const SET_KEYS = new Set(['players', 'dead', 'lovers', 'doused', 'swallowed']);
+const SET_KEYS = new Set(['players', 'dead', 'lovers', 'doused', 'swallowed', 'candidates']);
 const MAX_OPS_PER_SYNC = 250;
 const ROLE_INFO = {
 	'Loup-garou': 'Se réveille pendant le tour des loups et choisit une victime à dévorer.',
@@ -80,7 +80,7 @@ const NIGHT_ORDER = [
 	{ role: 'Enfant sauvage', firstNight: true, prompt: 'Choisis le joueur qui sera ton modèle.' },
 	{ role: 'Chien-loup', firstNight: true, prompt: 'Choisis si tu rejoins le village ou les loups-garous.' },
 	{ role: 'Salvateur', prompt: 'Choisis un joueur à protéger pour cette nuit.' },
-	{ role: 'Dormeur', prompt: 'Choisis la personne qui ne pourra pas parler au prochain tour de parole. Elle garde son droit de vote.' },
+	{ role: 'Dormeur', prompt: 'Choisis la personne qui ne pourra ni parler ni voter au prochain jour.' },
 	{ role: WOLF_SEER, prompt: 'Choisis un joueur dont tu veux voir le rôle, ou abandonne définitivement ton pouvoir pour voter avec la meute dès cette nuit.' },
 	{ role: 'Loups-garous', roles: [...PACK_ROLES, WHITE_WOLF], prompt: 'Les loups se réveillent ensemble et choisissent une victime. La Petite Fille peut les espionner en même temps.' },
 	{ role: "L'infect père des loups", when: game => !game.infectionUsed, prompt: 'L’infect père des loups peut infecter la victime de la meute au lieu de la tuer (une seule fois par partie).' },
@@ -95,6 +95,8 @@ const NIGHT_ORDER = [
 const USURP_PREFIX = 'Usurpateur:';
 const USURP_TURN_ROLES = ["L'infect père des loups", 'Grand méchant loup', 'Sorcière', 'Salvateur', 'Dormeur', 'Loup-garou blanc', 'Pyromane'];
 const USURP_REVEAL_ROLES = ['Voyante', 'Loup-garou voyante', 'Voyeur', 'Montreur d’ours'];
+const ROLE_LIMITS = { Doduick: 1 };
+function roleLimit(role) { return ROLE_LIMITS[role] ?? Infinity; }
 const DEFAULT_ROLES = Object.fromEntries(Object.keys(ROLE_INFO).map(role => [role, 0]));
 let data = { users: [], currentUser: null, game: null, online: [] };
 let authMode = 'login';
@@ -470,7 +472,7 @@ function receivePart(key, raw) {
 	base = clone(game);
 	finishReceive(changed);
 }
-const PUBLIC_KEYS = ['title', 'gameMaster', 'playerLimit', 'status', 'phase', 'round', 'stage', 'players', 'dead', 'votes', 'mayor', 'roles', 'paused', 'tieBreak', 'pendingHunter', 'pendingMayor', 'nightStages', 'villagePowersLost', 'swallowed', 'babaAccused'];
+const PUBLIC_KEYS = ['title', 'gameMaster', 'playerLimit', 'status', 'phase', 'round', 'stage', 'players', 'dead', 'votes', 'mayor', 'roles', 'paused', 'tieBreak', 'pendingHunter', 'pendingMayor', 'nightStages', 'villagePowersLost', 'swallowed', 'babaAccused', 'candidates', 'electionOpen', 'electionEndsAt'];
 function projectPublic(game) {
 	const pub = {};
 	for (const key of PUBLIC_KEYS) if (game[key] !== undefined) pub[key] = clone(game[key]);
@@ -543,7 +545,7 @@ function sendIntent(fn, args = []) {
 	const payload = JSON.stringify({ fn, args: args.map(arg => arg === null || arg === undefined ? null : String(arg)), fields });
 	return fb.set(dbRef(`match/intents/${uid}/${id}`), payload).then(() => toast('Action envoyée au MJ…'), () => toast('Envoi impossible : vérifie ta connexion.'));
 }
-const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor'];
+const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor', 'toggleCandidacy'];
 function processIntents() {
 	if (!isProcessor() || sandbox || inflight || !fb) return;
 	const items = [];
@@ -752,7 +754,7 @@ function describeNightAction(role, action) {
 		case 'Enfant sauvage': return `choisit ${action.model} comme modèle.`;
 		case 'Chien-loup': return `choisit le camp ${action.camp === 'Loup-garou' ? 'des loups-garous' : 'du village'}.`;
 		case 'Montreur d’ours': return `observe ${names(action.targets)}; ${action.growls ? 'l’ours gronde' : 'l’ours ne gronde pas'}.`;
-		case 'Dormeur': return `empêche ${action.target} de parler au prochain tour.`;
+		case 'Dormeur': return `empêche ${action.target} de parler et de voter au prochain tour.`;
 		case 'Voyeur': return `observe ${action.target} : ${action.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}, ${action.targetedByWolves ? 'ciblé(e) par les loups' : 'non ciblé(e) par les loups'}.`;
 		case 'Goblin': return `prévoit de manger la nourriture de ${action.target} (en présentiel).`;
 		case 'Usurpateur': return `copie le rôle de ${action.target} (${action.copiedRole || 'sans rôle'}) pour un tour.`;
@@ -1038,7 +1040,8 @@ function setRoleCount(role, value) {
 		return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
 	}
 	const otherRoleCount = Object.entries(game.roles).reduce((sum, [name, count]) => sum + (name === role ? 0 : count), 0);
-	const parsed = Math.max(0, Math.min(Math.max(game.roles[role] || 0, game.players.length - otherRoleCount), Number(value) || 0));
+	if (Number(value) > roleLimit(role)) toast(`${role} : ${roleLimit(role)} exemplaire maximum.`);
+	const parsed = Math.max(0, Math.min(roleLimit(role), Math.max(game.roles[role] || 0, game.players.length - otherRoleCount), Number(value) || 0));
 	game.roles[role] = parsed;
 	const assignedPlayers = Object.keys(game.assignments).filter(name => game.assignments[name] === role);
 	for (const name of assignedPlayers.slice(parsed)) delete game.assignments[name];
@@ -1066,7 +1069,7 @@ function roleSetup() {
 	const game = data.game;
 	const roleRows = renderRoleCategories(role => {
 		const otherRoleCount = Object.entries(game.roles).reduce((sum, [name, count]) => sum + (name === role ? 0 : count), 0);
-		const max = Math.max(game.roles[role] || 0, game.players.length - otherRoleCount);
+		const max = Math.min(roleLimit(role), Math.max(game.roles[role] || 0, game.players.length - otherRoleCount));
 		const count = game.roles[role] || 0;
 		return `<div class="role-count ${count ? 'has-count' : ''}"><label>${esc(role)}<small>${esc(ROLE_INFO[role])}</small></label>
 			<div class="stepper" data-role="${esc(role)}"><button type="button" class="btn" aria-label="Retirer un ${esc(role)}" onclick="stepRole(this, -1)" ${count <= 0 ? 'disabled' : ''}>−</button><span class="stepper-value" aria-label="Nombre de ${esc(role)}">${count}</span><button type="button" class="btn" aria-label="Ajouter un ${esc(role)}" onclick="stepRole(this, 1)" ${count >= max ? 'disabled' : ''}>+</button></div></div>`;
@@ -1096,7 +1099,10 @@ function startFirstNight() {
 function candidateButtons(kind) {
 	const game = data.game;
 	const selected = game.votes[data.currentUser];
-	return `<div class="vote-grid">${game.players.filter(isAlive).map(name => `<button class="btn vote-card ${selected === name ? 'selected' : ''}" onclick="castVote(${jsArg(kind)}, ${jsArg(name)})">${esc(name)}${name === game.mayor ? '<small>Maire</small>' : ''}</button>`).join('')}</div>`;
+	const choices = kind === 'mayor' ? candidateList(game) : game.players.filter(isAlive);
+	const tag = name => kind === 'mayor' ? `<small>Candidat(e)${name === data.currentUser ? ' · toi' : ''}</small>` : name === game.mayor ? '<small>Maire · vote ×2</small>' : '';
+	const cls = name => [selected === name ? 'selected' : '', kind === 'mayor' ? 'is-candidate' : '', kind !== 'mayor' && name === game.mayor ? 'is-mayor' : ''].join(' ');
+	return `<div class="vote-grid">${choices.map(name => `<button class="btn vote-card ${cls(name)}" onclick="castVote(${jsArg(kind)}, ${jsArg(name)})">${esc(name)}${tag(name)}</button>`).join('')}</div>`;
 }
 function castVote(kind, name) {
 	if (shouldSendIntent()) return sendIntent('castVote', [kind, name]);
@@ -1104,7 +1110,10 @@ function castVote(kind, name) {
 	if (blockedByPause()) return;
 	if (!game.players.includes(data.currentUser) || !isAlive(data.currentUser) || !isAlive(name)) return toast('Tu ne peux pas voter pour ce joueur.');
 	if (isSwallowed(game, data.currentUser)) return toast('Tu es avalé(e) par Baba Yaga : tu ne peux pas voter.');
+	if (isSilenced(game, data.currentUser)) return toast('Le Dormeur t’a endormi(e) : tu ne peux pas voter.');
 	if (kind === 'mayor' && game.phase !== 'election' || kind === 'day' && game.phase !== 'vote') return;
+	if (kind === 'mayor' && !game.electionOpen) return toast('Les candidatures ne sont pas encore closes.');
+	if (kind === 'mayor' && !candidateList(game).includes(name)) return toast('Cette personne ne se présente pas.');
 	if (kind === 'day' && game.tieBreak) return toast('Le vote est clos : le maire départage l’égalité.');
 	game.votes[data.currentUser] = name;
 	recordAudit(`Vote pour ${name} (${kind === 'mayor' ? 'élection du maire' : 'vote du village'}).`);
@@ -1122,26 +1131,111 @@ function tieBreakPanel() {
 }
 function voteBoard() {
 	const game = data.game;
-	const voters = game.players.filter(name => isAlive(name) && !isSwallowed(game, name));
+	const voters = game.players.filter(name => canVote(game, name));
 	const tally = voteTally();
+	const top = tally[0]?.[1] || 0;
+	const total = tally.reduce((sum, [, count]) => sum + count, 0) || 1;
 	const groups = tally.map(([target, count]) => {
 		const names = Object.entries(game.votes).filter(([, chosen]) => chosen === target).map(([voter]) => voter).sort((left, right) => left.localeCompare(right, 'fr'));
-		return `<div class="vote-line"><strong>${esc(target)}</strong> <span class="vote-count">${count} vote${count > 1 ? 's' : ''}</span><div class="player-meta">${names.map(esc).join(', ')}</div></div>`;
+		const badges = `${target === game.mayor && game.phase === 'vote' ? ' <span class="badge badge-mayor">Maire</span>' : ''}${game.phase === 'election' ? ' <span class="badge badge-candidate">Candidat(e)</span>' : ''}`;
+		return `<div class="vote-line ${count === top ? 'leading' : ''}"><div><strong>${esc(target)}</strong>${badges} <span class="vote-count">${count} voix</span></div><div class="vote-bar"><span style="width:${Math.round(count / total * 100)}%"></span></div><div class="player-meta">${names.map(name => voteWeight(game, name) > 1 ? `<span class="voter-mayor">${esc(name)} (maire, ×2)</span>` : esc(name)).join(', ')}</div></div>`;
 	}).join('');
 	const waiting = voters.filter(name => !game.votes[name]);
-	return `<div class="vote-board"><h3>Votes de ce tour</h3>${groups || '<p class="player-meta">Personne n’a encore voté.</p>'}${waiting.length ? `<p class="player-meta">Pas encore voté : ${waiting.map(esc).join(', ')}</p>` : '<p class="player-meta">Tout le monde a voté.</p>'}</div>`;
+	return `<div class="vote-board ${game.phase === 'election' ? 'election-board' : ''}"><h3>Votes de ce tour</h3>${groups || '<p class="player-meta">Personne n’a encore voté.</p>'}${waiting.length ? `<p class="player-meta">Pas encore voté : ${waiting.map(esc).join(', ')}</p>` : '<p class="player-meta">Tout le monde a voté.</p>'}</div>`;
 }
+function voteWeight(game, voter) { return game.phase === 'vote' && voter === game.mayor ? 2 : 1; }
 function voteTally() {
 	const counts = {};
-	Object.values(data.game.votes).forEach(name => counts[name] = (counts[name] || 0) + 1);
+	Object.entries(data.game.votes).forEach(([voter, name]) => counts[name] = (counts[name] || 0) + voteWeight(data.game, voter));
 	return Object.entries(counts).sort((a, b) => b[1] - a[1]);
 }
-function resolveElection() {
+function candidateList(game) { return (game.candidates || []).filter(name => game.players.includes(name) && isAlive(name)); }
+const ELECTION_DURATION = 45 * 1000;
+function resetCandidacy(game) { game.candidates = []; game.electionOpen = false; game.electionEndsAt = null; }
+function electionSecondsLeft(game) { return game?.electionEndsAt ? Math.max(0, Math.ceil((game.electionEndsAt - Date.now()) / 1000)) : null; }
+function autoCloseElection() {
+	const game = data.game;
+	if (!game || game.phase !== 'election' || !game.electionOpen || !game.electionEndsAt || game.paused || Date.now() < game.electionEndsAt) return;
+	if (!sandbox && !isAuthority()) return;
+	asManager(() => {
+		if (voteTally().length) return resolveElection(true);
+		recordAudit('Fin du temps de l’élection : aucun vote.');
+		resetCandidacy(game); game.phase = 'day'; game.stage = 0; game.votes = {};
+		game.history.unshift('Le temps de l’élection est écoulé sans aucun vote : le village n’a pas de maire pour le moment.');
+		save(); render();
+	});
+}
+function tickElection() {
+	document.querySelectorAll('[data-election-timer]').forEach(node => {
+		const left = electionSecondsLeft(data.game);
+		if (left === null) return;
+		node.textContent = `${left} s`;
+		node.closest('.election-timer')?.classList.toggle('urgent', left <= 10);
+	});
+	autoCloseElection();
+}
+setInterval(tickElection, 1000);
+function toggleCandidacy() {
+	if (shouldSendIntent()) return sendIntent('toggleCandidacy', []);
+	const game = data.game;
+	if (blockedByPause() || game?.phase !== 'election' || game.electionOpen) return;
+	const me = data.currentUser;
+	if (!game.players.includes(me) || !isAlive(me)) return toast('Tu ne peux pas te présenter.');
+	if (isSwallowed(game, me)) return toast('Tu es avalé(e) par Baba Yaga : tu ne peux pas te présenter.');
+	const list = candidateList(game);
+	game.candidates = list.includes(me) ? list.filter(name => name !== me) : [...list, me];
+	recordAudit(list.includes(me) ? 'Retire sa candidature à la mairie.' : 'Se présente à l’élection du maire.');
+	save(); render();
+}
+function openMayorVote() {
 	if (!canManage() || blockedByPause()) return;
+	const game = data.game;
+	if (game.phase !== 'election' || game.electionOpen) return;
+	const list = candidateList(game);
+	if (!list.length) return toast('Personne ne s’est présenté.');
+	if (list.length === 1) return electMayor(game, list[0], `${list[0]} est le seul candidat et devient maire. Le village se réunit.`);
+	game.candidates = list; game.electionOpen = true; game.votes = {}; game.electionEndsAt = Date.now() + ELECTION_DURATION;
+	game.history.unshift(`Candidats à la mairie : ${list.join(', ')}. Le vote est ouvert pour ${ELECTION_DURATION / 1000} secondes.`);
+	save(); render();
+}
+function skipElection() {
+	if (!canManage() || blockedByPause() || data.game.phase !== 'election') return;
+	const game = data.game;
+	resetCandidacy(game); game.phase = 'day'; game.stage = 0; game.votes = {};
+	game.history.unshift('Personne ne se présente : le village n’a pas de maire pour le moment.');
+	save(); render();
+}
+function electMayor(game, name, message) {
+	game.mayor = name; game.phase = 'day'; game.stage = 0; game.votes = {}; resetCandidacy(game);
+	game.history.unshift(message); save(); render();
+}
+function electionPanel() {
+	const game = data.game;
+	const me = data.currentUser;
+	const canTakePart = isAlive(me) && game.players.includes(me) && !isSwallowed(game, me);
+	const canVoteNow = canVote(game, me);
+	const list = candidateList(game);
+	const steps = `<div class="election-steps"><div class="election-step ${game.electionOpen ? 'done' : 'active'}">1. Candidatures</div><div class="election-step ${game.electionOpen ? 'active' : ''}">2. Vote</div></div>`;
+	const chips = list.length ? `<div class="candidate-list">${list.map(name => `<span class="candidate-chip ${name === me ? 'is-me' : ''}">${esc(name)}${name === me ? ' <span class="badge badge-me">toi</span>' : ''}</span>`).join('')}</div>` : '<p class="player-meta">Personne ne s’est encore présenté.</p>';
+	if (!game.electionOpen) {
+		const mine = list.includes(me);
+		const listing = `<h3>Candidats (${list.length})</h3>${chips}`;
+		const action = canTakePart ? `${mine ? '<p class="candidacy-status">Tu te présentes pour devenir maire.</p>' : ''}<button class="btn ${mine ? 'btn-danger' : 'btn-primary'} full" onclick="toggleCandidacy()">${mine ? 'Retirer ma candidature' : 'Me présenter'}</button>` : '<p class="notice">Tu ne peux pas te présenter à cette élection.</p>';
+		const gm = canManage() ? `<div class="divider"></div>${list.length ? `<button class="btn btn-primary full" onclick="openMayorVote()">${list.length === 1 ? `Élire ${esc(list[0])} (seul candidat)` : 'Clore les candidatures et ouvrir le vote'}</button>` : '<button class="btn full" onclick="skipElection()">Personne ne se présente : passer l’élection</button>'}` : '';
+		return `${steps}<p class="muted">Avant le vote, chacun décide s’il se présente pour devenir maire.</p><p class="mayor-rule">Le maire aura 2 voix au vote du village et départagera les égalités.</p>${listing}${action}${gm}`;
+	}
+	const left = electionSecondsLeft(game);
+	const timer = left === null ? '' : `<div class="election-timer ${left <= 10 ? 'urgent' : ''}"><span>Temps restant pour voter</span><strong data-election-timer>${left} s</strong></div>`;
+	return `${steps}${timer}<p class="muted">Chaque joueur vivant vote pour l’un des candidats. Le vote se clôt tout seul à la fin du temps.</p>${chips}${canVoteNow ? candidateButtons('mayor') : `<p class="notice">${isSilenced(game, me) ? 'Le Dormeur t’a endormi(e) : tu ne peux pas voter.' : 'Tu es spectateur de cette élection.'}</p>`}${voteBoard()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveElection()">Clore l’élection</button>` : ''}`;
+}
+function resolveElection(timeUp = false) {
+	if (!canManage() || blockedByPause()) return;
+	if (!data.game.electionOpen) return toast('Ouvre d’abord le vote après les candidatures.');
 	const tally = voteTally();
 	if (!tally.length) return toast('Aucun vote enregistré.');
+	resetCandidacy(data.game);
 	data.game.mayor = tally[0][0]; data.game.phase = 'day'; data.game.stage = 0; data.game.votes = {};
-	data.game.history.unshift(`${data.game.mayor} est élu(e) maire. Le village se réunit.`); save(); render();
+	data.game.history.unshift(`${timeUp ? 'Le temps de l’élection est écoulé. ' : ''}${data.game.mayor} est élu(e) maire. Le village se réunit.`); save(); render();
 }
 function stageIsPresent(game, stage) {
 	if (lostPower(game, stage.role)) return false;
@@ -1212,6 +1306,8 @@ function noteActor(game, key, actor) {
 	game.nightActors[key] = actor;
 }
 function silencedList(game) { return [game.silenced, ...(game.silencedExtra || [])].filter(Boolean); }
+function isSilenced(game, name) { return silencedList(game).includes(name); }
+function canVote(game, name) { return game.players.includes(name) && isAlive(name) && !isSwallowed(game, name) && !isSilenced(game, name); }
 function stageFor(role) {
 	if (typeof role === 'string' && role.startsWith(USURP_PREFIX)) {
 		const copy = role.slice(USURP_PREFIX.length);
@@ -1884,6 +1980,7 @@ function resumeAfterDeath() {
 	}
 	if (game.phase === 'night') {
 		game.phase = game.round === 1 && !game.mayor ? 'election' : 'day'; game.stage = 0; game.votes = {};
+		if (game.phase === 'election') resetCandidacy(game);
 	} else if (game.phase === 'vote') {
 		if (game.resumeVote) game.resumeVote = null;
 		else startNextNight(game);
@@ -2005,7 +2102,7 @@ function renderLobby() {
 			const playerStatus = game.status === 'lobby' ? 'Joueur en attente' : alive ? 'En vie' : 'Mort';
 			const role = isGM() && game.status !== 'lobby' ? ` · ${esc(game.assignments[name] || 'Sans rôle attribué')}` : '';
 			const ejectButton = canManage() ? `<button class="btn btn-danger btn-small" aria-label="Éjecter ${esc(name)}" title="Éjecter ${esc(name)}" onclick="ejectPlayer(${jsArg(name)})">Éjecter</button>` : '';
-			return `<div class="player-row ${alive ? '' : 'is-dead'}"><div class="player-row-main"><div>${isGM() ? `<button class="player-name-button" onclick="showPlayerInfo(${jsArg(name)})">${esc(name)}</button>` : `<span class="player-name">${esc(name)}</span>`}</div>${ejectButton}</div><div class="player-meta"><span class="presence-status ${online ? '' : 'offline'}">${online ? 'En ligne' : 'Hors ligne'}</span> · ${playerStatus}${role}</div></div>`;
+			return `<div class="player-row ${alive ? '' : 'is-dead'}"><div class="player-row-main"><div>${isGM() ? `<button class="player-name-button" onclick="showPlayerInfo(${jsArg(name)})">${esc(name)}</button>` : `<span class="player-name">${esc(name)}</span>`}${name === game.mayor && game.status !== 'lobby' ? ' <span class="badge badge-mayor">Maire</span>' : ''}${game.phase === 'election' && candidateList(game).includes(name) ? ' <span class="badge badge-candidate">Candidat(e)</span>' : ''}</div>${ejectButton}</div><div class="player-meta"><span class="presence-status ${online ? '' : 'offline'}">${online ? 'En ligne' : 'Hors ligne'}</span> · ${playerStatus}${role}</div></div>`;
 		}).join('');
 		const aliveCount = game.players.filter(isAlive).length;
 		const deadCount = game.players.length - aliveCount;
@@ -2047,19 +2144,19 @@ function renderGame() {
 	const jokerNote = coupleNote + (inClan || jokerCopier(game) === data.currentUser ? `<p>${ownRole === JOKER ? 'Tes Phantom Thieves' : inClan ? 'Tu as rejoint le camp du Joker. Les Phantom Thieves' : 'Phantom Thieves découverts grâce au rôle copié'} : <strong>${clan.map(esc).join(', ') || 'personne'}</strong>.${inClan && playerTeam(game, data.currentUser) === 'thieves' ? ' Vous gagnez si vous êtes les derniers survivants.' : ''}${shielded ? ` ${esc(shielded)} est protégé(e) cette nuit.` : ''}</p>` : '');
 	const roleCard = ownRole && game.status !== 'lobby' && isAlive(data.currentUser) ? `<div class="role-card"><div class="eyebrow">Ton rôle · garde-le secret</div><strong>${esc(ownRole)}</strong><p>${esc(ROLE_INFO[ownRole])}</p>${voyantResult ? `<p>Tu as observé ${esc(voyantResult.target)} : son rôle est <strong>${esc(voyantResult.role || 'non attribué')}</strong>.</p>` : ''}${voyeurResult ? `<p>Observation de ${esc(voyeurResult.target)} : ${voyeurResult.usedPower ? 'pouvoir utilisé' : 'aucun pouvoir repéré'}; ${voyeurResult.targetedByWolves ? 'ciblé(e) par les loups' : 'pas ciblé(e) par les loups'}.</p>` : ''}${usurpation ? `<p>Rôle copié pour ce tour : <strong>${esc(usurpation.copiedRole || 'Sans rôle')}</strong>. ${esc(usurperCopyNote(usurpation.copiedRole))}</p>` : ''}${jokerNote}</div>` : '';
 	const muted = silencedList(game);
-	const silenceNote = muted.length && (canManage() || muted.includes(data.currentUser)) ? `<p class="notice">${muted.includes(data.currentUser) ? 'Le Dormeur t’a empêché de parler' : `${muted.map(esc).join(', ')} ${muted.length > 1 ? 'ne peuvent' : 'ne peut'} pas parler`} pendant ce tour. Le droit de vote est conservé.</p>` : '';
+	const silenceNote = muted.length && (canManage() || muted.includes(data.currentUser)) ? `<p class="notice">${muted.includes(data.currentUser) ? 'Le Dormeur t’a empêché de parler' : `${muted.map(esc).join(', ')} ${muted.length > 1 ? 'ne peuvent' : 'ne peut'} pas parler`} ni voter pendant ce tour.</p>` : '';
 	const swallowedNow = game.status === 'playing' && game.phase !== 'night' ? swallowedList(game) : [];
 	const swallowNote = swallowedNow.length ? `<p class="notice">${swallowedNow.includes(data.currentUser) ? 'Tu es avalé(e) par la maison de Baba Yaga : tu ne peux ni parler ni voter, seulement observer.' : `Avalé(e) par la maison de Baba Yaga : <strong>${swallowedNow.map(esc).join(', ')}</strong>. Ne peut ni parler ni voter.`}</p>` : '';
 	const phaseLabels = { election: 'Élection du maire', night: `Nuit ${game.round}`, day: 'Le village se réunit', vote: 'Vote du village', ended: 'Fin de partie' };
 	let body = '';
 	if (game.phase === 'election') {
-		body = `<p class="muted">Chaque joueur vivant vote pour le candidat de son choix.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) && !isSwallowed(game, data.currentUser) ? candidateButtons('mayor') : '<p class="notice">Tu es spectateur de cette élection.</p>'}${voteBoard()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveElection()">Clore l’élection</button>` : ''}`;
+		body = electionPanel();
 	} else if (game.phase === 'night') {
 		body = stagePanel();
 	} else if (game.phase === 'day') {
 		body = `<p class="muted">${esc(game.history[0] || 'Le village se réveille.')}</p>${canManage() ? '<button class="btn btn-primary full" onclick="openVote()">Ouvrir le vote du village</button>' : '<p class="notice">Discutez ensemble, puis le maître du jeu ouvrira le vote.</p>'}`;
 	} else if (game.phase === 'vote') {
-		body = game.tieBreak ? tieBreakPanel() : `<p class="muted">Choisissez qui le village souhaite éliminer. Le maire vote comme les autres et départage en cas d’égalité.</p>${isAlive(data.currentUser) && game.players.includes(data.currentUser) && !isSwallowed(game, data.currentUser) ? candidateButtons('day') : '<p class="notice">Tu ne peux pas participer à ce vote.</p>'}${voteBoard()}${babaAccusationPanel()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveDayVote()">Dépouiller les votes</button>` : ''}`;
+		body = game.tieBreak ? tieBreakPanel() : `<p class="muted">Choisissez qui le village souhaite éliminer.</p>${game.mayor && isAlive(game.mayor) ? `<p class="mayor-rule">Le maire ${esc(game.mayor)} a 2 voix et départage en cas d’égalité.</p>` : ''}${canVote(game, data.currentUser) ? candidateButtons('day') : `<p class="notice">${isSilenced(game, data.currentUser) ? 'Le Dormeur t’a endormi(e) : tu ne peux pas voter.' : 'Tu ne peux pas participer à ce vote.'}</p>`}${voteBoard()}${babaAccusationPanel()}${canManage() ? `<div class="divider"></div><p class="player-meta">${Object.keys(game.votes).length} vote(s) reçu(s)</p><button class="btn btn-primary full" onclick="resolveDayVote()">Dépouiller les votes</button>` : ''}`;
 	} else if (game.phase === 'ended') {
 		const lovers = new Set(game.lovers || []);
 		const relationshipLabel = game.lovers.length > 2 ? '· en trouple' : '· en couple';
@@ -2195,6 +2292,7 @@ function sandboxApplyRoles(roles) {
 	sandboxEdit(game => {
 		if (game.status !== 'lobby') return;
 		game.roles = { ...DEFAULT_ROLES, ...roles };
+		for (const role of Object.keys(game.roles)) game.roles[role] = Math.min(roleLimit(role), game.roles[role]);
 		for (const role of Object.keys(game.roles)) {
 			game.players.filter(name => game.assignments[name] === role).slice(game.roles[role]).forEach(name => delete game.assignments[name]);
 		}
@@ -2205,7 +2303,8 @@ function sandboxApplyRoles(roles) {
 function sandboxSetCount(role, value) {
 	const game = data.game;
 	if (!sandbox || game?.status !== 'lobby' || !ROLE_INFO[role]) return;
-	const count = Math.max(0, Number(value) || 0);
+	const count = Math.min(roleLimit(role), Math.max(0, Number(value) || 0));
+	if (Number(value) > roleLimit(role)) toast(`${role} : ${roleLimit(role)} exemplaire maximum.`);
 	if (roleTotal(game) - (game.roles[role] || 0) + count > SANDBOX_MAX_PLAYERS) return toast(`${SANDBOX_MAX_PLAYERS} joueurs au maximum.`);
 	sandboxApplyRoles({ ...game.roles, [role]: count });
 }
@@ -2304,15 +2403,15 @@ function sandboxRandomVotes() {
 	sandboxEdit(game => {
 		if (!['election', 'vote'].includes(game.phase)) return;
 		const alive = game.players.filter(isAlive);
-		alive.filter(voter => !isSwallowed(game, voter)).forEach(voter => {
-			const choices = game.phase === 'election' ? alive : alive.filter(name => name !== voter);
+		alive.filter(voter => canVote(game, voter)).forEach(voter => {
+			const choices = game.phase === 'election' ? (candidateList(game).length ? candidateList(game) : alive) : alive.filter(name => name !== voter);
 			game.votes[voter] = choices[Math.floor(Math.random() * choices.length)];
 		});
 	});
 }
 function sandboxAllVote(target) {
 	if (!target) return;
-	sandboxEdit(game => game.players.filter(voter => isAlive(voter) && !isSwallowed(game, voter)).forEach(voter => { game.votes[voter] = target; }));
+	sandboxEdit(game => game.players.filter(voter => canVote(game, voter)).forEach(voter => { game.votes[voter] = target; }));
 }
 function sandboxToggleDead(name) {
 	sandboxEdit(game => {
@@ -2335,6 +2434,7 @@ function sandboxPhase(phase) {
 			game.history.unshift(`[Test] Saut à : ${{ election: 'élection du maire', day: 'jour', vote: 'vote du village' }[phase]}.`);
 		}
 		game.phase = phase;
+		resetCandidacy(game);
 	});
 }
 function sandboxSet(key, value) {
@@ -2536,7 +2636,7 @@ function adminSkip() {
 		if (stage) return adminEdit(`Passe le tour de ${stageName(game, stage)}.`, current => { current.stage++; });
 		return adminEdit('Annonce le matin.', () => { finishNight(); });
 	}
-	if (game.phase === 'election') return adminEdit('Passe l’élection du maire.', current => { current.phase = 'day'; current.stage = 0; current.votes = {}; current.history.unshift('L’élection est annulée : le village n’a pas de maire pour le moment.'); });
+	if (game.phase === 'election') return adminEdit('Passe l’élection du maire.', current => { resetCandidacy(current); current.phase = 'day'; current.stage = 0; current.votes = {}; current.history.unshift('L’élection est annulée : le village n’a pas de maire pour le moment.'); });
 	if (game.phase === 'day') return adminEdit('Ouvre le vote.', current => { current.phase = 'vote'; current.votes = {}; current.history.unshift('Le vote du village est ouvert.'); });
 	if (game.phase === 'vote') return adminEdit('Passe le vote du village.', current => { current.history.unshift('Le vote est annulé : personne n’est éliminé.'); startNextNight(current); });
 }
@@ -2559,6 +2659,7 @@ function adminPhase(phase) {
 			return;
 		}
 		game.phase = phase;
+		resetCandidacy(game);
 		if (!game.round) game.round = 1;
 		if (phase === 'vote') game.history.unshift('Le vote du village est ouvert.');
 	});
@@ -2680,7 +2781,11 @@ function adminSetPower(key, value) {
 	});
 }
 function adminTogglePause() {
-	adminEdit(data.game?.paused ? 'Reprend la partie.' : 'Met la partie en pause.', game => { game.paused = !game.paused; });
+	adminEdit(data.game?.paused ? 'Reprend la partie.' : 'Met la partie en pause.', game => {
+		game.paused = !game.paused;
+		if (game.paused && game.electionEndsAt) game.electionLeft = Math.max(0, game.electionEndsAt - Date.now());
+		if (!game.paused && game.electionEndsAt && typeof game.electionLeft === 'number') { game.electionEndsAt = Date.now() + game.electionLeft; game.electionLeft = null; }
+	});
 }
 function adminVictory(kind) {
 	const messages = { village: 'Les villageois ont gagné !', wolves: 'Les loups-garous ont gagné !', lovers: 'Les amoureux ont gagné !', solo: 'Un joueur solitaire a gagné !' };
