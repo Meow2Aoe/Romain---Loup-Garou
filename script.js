@@ -945,12 +945,10 @@ function createGame(event) {
 	event.preventDefault();
 	const form = new FormData(event.currentTarget);
 	const master = String(form.get('gameMaster'));
-	const playerLimit = Number(form.get('playerLimit'));
-	if (!Number.isInteger(playerLimit) || playerLimit < MIN_PLAYERS || playerLimit > 22) return setError(`Choisis entre ${MIN_PLAYERS} et 22 joueurs.`);
 	if (!onlineUsers().includes(master)) return setError('Le maître du jeu doit être connecté au site.');
 	const title = String(form.get('title')).trim() || 'La partie du village';
 	data.game = {
-		title, gameMaster: master, playerLimit, status: 'lobby', phase: 'lobby', round: 0,
+		title, gameMaster: master, status: 'lobby', phase: 'lobby', round: 0,
 		players: data.currentUser === master ? [] : [data.currentUser], roles: { ...DEFAULT_ROLES }, assignments: {}, dead: [],
 		votes: {}, mayor: null, stage: 0, actions: {}, history: ['Le village attend ses habitants.'], auditHistory: [],
 		potions: { save: true, kill: true }, lovers: []
@@ -964,7 +962,6 @@ function joinGame() {
 	if (!data.game || data.game.status !== 'lobby') return toast('Aucun salon ouvert pour le moment.');
 	if (data.currentUser === data.game.gameMaster) return toast('Le maître du jeu ne peut pas rejoindre les joueurs.');
 	if (!onlineUsers().includes(data.currentUser)) return toast('Connecte-toi au site pour rejoindre cette partie.');
-	if (data.game.players.length >= data.game.playerLimit) return toast('La partie a atteint sa limite de joueurs.');
 	if (data.game.players.includes(data.currentUser)) return toast('Tu as déjà rejoint le village.');
 	data.game.players.push(data.currentUser);
 	save(); render(); toast('Tu as rejoint le village.');
@@ -1041,7 +1038,7 @@ function setRoleCount(role, value) {
 		return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
 	}
 	const otherRoleCount = Object.entries(game.roles).reduce((sum, [name, count]) => sum + (name === role ? 0 : count), 0);
-	const parsed = Math.max(0, Math.min(game.playerLimit - otherRoleCount, Number(value) || 0));
+	const parsed = Math.max(0, Math.min(Math.max(game.roles[role] || 0, game.players.length - otherRoleCount), Number(value) || 0));
 	game.roles[role] = parsed;
 	const assignedPlayers = Object.keys(game.assignments).filter(name => game.assignments[name] === role);
 	for (const name of assignedPlayers.slice(parsed)) delete game.assignments[name];
@@ -1069,7 +1066,7 @@ function roleSetup() {
 	const game = data.game;
 	const roleRows = renderRoleCategories(role => {
 		const otherRoleCount = Object.entries(game.roles).reduce((sum, [name, count]) => sum + (name === role ? 0 : count), 0);
-		const max = Math.max(game.roles[role] || 0, game.playerLimit - otherRoleCount);
+		const max = Math.max(game.roles[role] || 0, game.players.length - otherRoleCount);
 		const count = game.roles[role] || 0;
 		return `<div class="role-count ${count ? 'has-count' : ''}"><label>${esc(role)}<small>${esc(ROLE_INFO[role])}</small></label>
 			<div class="stepper" data-role="${esc(role)}"><button type="button" class="btn" aria-label="Retirer un ${esc(role)}" onclick="stepRole(this, -1)" ${count <= 0 ? 'disabled' : ''}>−</button><span class="stepper-value" aria-label="Nombre de ${esc(role)}">${count}</span><button type="button" class="btn" aria-label="Ajouter un ${esc(role)}" onclick="stepRole(this, 1)" ${count >= max ? 'disabled' : ''}>+</button></div></div>`;
@@ -1084,13 +1081,13 @@ function roleSetup() {
 			${loversConflict ? '<p class="notice">Cupidon et Tripidon ne peuvent pas être configurés ensemble.</p>' : ''}
 			<div class="divider"></div><h3>Attribution</h3>${rows ? `<div class="top-actions debug-row"><button class="btn btn-small" onclick="gmDealRoles()">Distribuer les rôles restants au hasard</button></div>${rows}` : '<p class="empty">En attente de joueurs.</p>'}
 			<p class="notice">${assigned} joueur(s) attribué(s) sur ${game.players.length}. Le total des rôles doit correspondre au nombre de joueurs.</p>
-			<button class="btn btn-primary full" onclick="startFirstNight()" ${game.players.length !== game.playerLimit || requested !== game.players.length || assigned !== game.players.length || !assignmentsMatchRoles || loversConflict ? 'disabled' : ''}>Lancer la partie</button>
-			${game.players.length < game.playerLimit ? `<p class="player-meta">Il faut ${game.playerLimit} joueurs pour commencer.</p>` : ''}
+			<button class="btn btn-primary full" onclick="startFirstNight()" ${game.players.length < MIN_PLAYERS || requested !== game.players.length || assigned !== game.players.length || !assignmentsMatchRoles || loversConflict ? 'disabled' : ''}>Lancer la partie</button>
+			${game.players.length < MIN_PLAYERS ? `<p class="player-meta">Il faut au moins ${MIN_PLAYERS} joueurs pour commencer (${game.players.length} actuellement).</p>` : requested > game.players.length ? `<p class="player-meta">Il y a plus de rôles (${requested}) que de joueurs (${game.players.length}) : retire des rôles.</p>` : ''}
 		</div></details>`;
 }
 function startFirstNight() {
 	const game = data.game;
-	if (!canManage() || game.players.includes(game.gameMaster) || Object.hasOwn(game.assignments, game.gameMaster) || game.players.length < (sandbox ? SANDBOX_MIN_PLAYERS : MIN_PLAYERS) || game.players.length > 22 || game.players.length !== game.playerLimit || Object.values(game.roles).reduce((sum, count) => sum + count, 0) !== game.players.length || Object.keys(game.assignments).length !== game.players.length || !roleCountsMatchAssignments(game)) return toast('Vérifie la capacité, les rôles et les joueurs.');
+	if (!canManage() || game.players.includes(game.gameMaster) || Object.hasOwn(game.assignments, game.gameMaster) || game.players.length < (sandbox ? SANDBOX_MIN_PLAYERS : MIN_PLAYERS) || (sandbox && game.players.length !== game.playerLimit) || Object.values(game.roles).reduce((sum, count) => sum + count, 0) !== game.players.length || Object.keys(game.assignments).length !== game.players.length || !roleCountsMatchAssignments(game)) return toast('Vérifie la capacité, les rôles et les joueurs.');
 	if (game.roles.Cupidon && game.roles.Tripidon && !sandbox) return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
 	game.phase = 'night'; game.status = 'playing'; game.round = 1; game.stage = 0; game.votes = {}; game.actions = {}; game.nightActors = {};
 	game.nightStages = buildNightStages(game);
@@ -1996,11 +1993,10 @@ function renderLobby() {
 	const gmOptions = data.users.filter(item => connected.includes(item.username)).map(item => `<option value="${esc(item.username)}" ${game?.gameMaster === item.username ? 'selected' : ''}>${esc(item.username)}</option>`).join('');
 	let content = '';
 	if (!game) {
-		content = isAdmin() ? `<section class="panel"><div class="eyebrow">Administration</div><h2>Ouvrir un salon</h2><p class="muted">Une seule partie peut être active à la fois.</p><form class="form-grid" onsubmit="createGame(event)"><div><label for="player-limit">Nombre de joueurs</label><select id="player-limit" name="playerLimit" required>${Array.from({ length: 23 - MIN_PLAYERS }, (_, index) => index + MIN_PLAYERS).map(count => `<option value="${count}" ${count === 6 ? 'selected' : ''}>${count} joueurs</option>`).join('')}</select></div><div><label for="game-master">Maître du jeu</label><select id="game-master" name="gameMaster" required><option value="">Choisir un joueur connecté</option>${gmOptions}</select></div><div><label for="title">Nom de la partie</label><input id="title" name="title" placeholder="La partie du village"></div><p class="error" id="form-error"></p><button class="btn btn-primary" type="submit" ${gmOptions ? '' : 'disabled'}>Créer le salon</button></form>${gmOptions ? '' : '<p class="notice">Aucun compte joueur n’est connecté. Demande au maître du jeu de se connecter : la liste se met à jour toute seule.</p>'}</section>` : `<section class="panel"><div class="eyebrow">Le village est calme</div><h2>Aucune partie en cours</h2><p class="muted">Dès que l’administrateur ouvrira un salon, tu pourras le rejoindre ici.</p></section>`;
+		content = isAdmin() ? `<section class="panel"><div class="eyebrow">Administration</div><h2>Ouvrir un salon</h2><p class="muted">Une seule partie peut être active à la fois.</p><form class="form-grid" onsubmit="createGame(event)"><div><label for="game-master">Maître du jeu</label><select id="game-master" name="gameMaster" required><option value="">Choisir un joueur connecté</option>${gmOptions}</select></div><div><label for="title">Nom de la partie</label><input id="title" name="title" placeholder="La partie du village"></div><p class="error" id="form-error"></p><button class="btn btn-primary" type="submit" ${gmOptions ? '' : 'disabled'}>Créer le salon</button></form>${gmOptions ? '' : '<p class="notice">Aucun compte joueur n’est connecté. Demande au maître du jeu de se connecter : la liste se met à jour toute seule.</p>'}</section>` : `<section class="panel"><div class="eyebrow">Le village est calme</div><h2>Aucune partie en cours</h2><p class="muted">Dès que l’administrateur ouvrira un salon, tu pourras le rejoindre ici.</p></section>`;
 	} else if (game.status === 'lobby' && !canManage()) {
 		const joined = game.players.includes(data.currentUser);
-		const full = game.players.length >= game.playerLimit;
-		content = `<section class="panel"><div class="eyebrow">Le village est calme</div><h2>Aucune partie n’est lancée</h2><p class="muted">${joined ? 'Tu as rejoint la préparation. Le maître du jeu lancera la partie dès que tout sera prêt.' : `L’administrateur prépare une partie. ${game.players.length} joueur(s) inscrit(s) sur ${game.playerLimit}.`}</p>${joined ? '' : `<button class="btn btn-primary" onclick="joinGame()" ${full ? 'disabled' : ''}>${full ? 'Salon complet' : 'Rejoindre la partie'}</button>`}</section>`;
+		content = `<section class="panel"><div class="eyebrow">Le village est calme</div><h2>Aucune partie n’est lancée</h2><p class="muted">${joined ? 'Tu as rejoint la préparation. Le maître du jeu lancera la partie dès que tout sera prêt.' : `L’administrateur prépare une partie. ${game.players.length} joueur(s) inscrit(s).`}</p>${joined ? '' : `<button class="btn btn-primary" onclick="joinGame()">Rejoindre la partie</button>`}</section>`;
 	} else {
 		const masterSelect = isAdmin() && game.status === 'lobby' ? `<div class="divider"></div><label for="change-master">Maître du jeu</label><div class="top-actions"><select id="change-master">${gmOptions}</select><button class="btn btn-small" onclick="setMaster(document.getElementById('change-master').value)">Désigner</button></div>` : '';
 		const playerRows = game.players.map(name => {
@@ -2014,7 +2010,7 @@ function renderLobby() {
 		const aliveCount = game.players.filter(isAlive).length;
 		const deadCount = game.players.length - aliveCount;
 		const lifeStats = game.status === 'lobby' ? '' : `<span class="stat">${aliveCount} en vie</span><span class="stat">${deadCount} morts</span>`;
-		content = `<section class="panel"><div class="eyebrow">${game.status === 'lobby' ? 'En attente' : 'Partie en cours'}</div><h2>${esc(game.title)}</h2><p class="muted">${game.status === 'lobby' ? 'Les joueurs peuvent rejoindre la préparation depuis leur compte.' : 'La partie est en cours.'}</p><div class="statline"><span class="stat">${game.players.length} / ${game.playerLimit} joueurs</span><span class="stat">MJ : ${esc(game.gameMaster)}</span>${lifeStats}</div>${masterSelect}<div class="divider"></div><h3>Joueurs présents</h3><div class="player-list">${playerRows || '<p class="empty">En attente de joueurs.</p>'}</div></section>
+		content = `<section class="panel"><div class="eyebrow">${game.status === 'lobby' ? 'En attente' : 'Partie en cours'}</div><h2>${esc(game.title)}</h2><p class="muted">${game.status === 'lobby' ? 'Les joueurs peuvent rejoindre la préparation depuis leur compte.' : 'La partie est en cours.'}</p><div class="statline"><span class="stat">${game.players.length} joueur(s)</span><span class="stat">MJ : ${esc(game.gameMaster)}</span>${lifeStats}</div>${masterSelect}<div class="divider"></div><h3>Joueurs présents</h3><div class="player-list">${playerRows || '<p class="empty">En attente de joueurs.</p>'}</div></section>
 			<section class="stack ${game.status !== 'lobby' ? 'game-first' : ''}">${game.status === 'lobby' && canManage() && !sandbox ? roleSetup() : ''}${game.status !== 'lobby' ? renderGame() : ''}${isAdmin() ? `<button class="btn btn-danger btn-small" onclick="resetGame()">${sandbox ? 'Quitter le mode test' : 'Fermer la partie'}</button>` : ''}</section>`;
 	}
 	const gameOnly = Boolean(game && !isAdmin());
@@ -2714,7 +2710,7 @@ function adminTabs() {
 function adminGameTab() {
 	const game = data.game;
 	if (!game) return '<p class="empty">Aucune partie en cours. Ouvre un salon depuis la table de contrôle.</p>';
-	if (game.status === 'lobby') return `<p class="notice">La partie n’a pas encore commencé (${game.players.length} / ${game.playerLimit} joueurs). Les commandes de partie apparaissent dès son lancement.</p>`;
+	if (game.status === 'lobby') return `<p class="notice">La partie n’a pas encore commencé (${game.players.length} joueur(s) inscrit(s)). Les commandes de partie apparaissent dès son lancement.</p>`;
 	const turn = adminCurrentTurn(game);
 	const alive = game.players.filter(isAlive);
 	const playerOptions = game.players.map(name => `<option value="${esc(name)}">${esc(name)}${isAlive(name) ? '' : ' (mort)'}</option>`).join('');
