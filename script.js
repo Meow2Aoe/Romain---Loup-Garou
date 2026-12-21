@@ -970,8 +970,13 @@ function joinGame() {
 }
 function setMaster(name) {
 	if (!isAdmin() || !data.game || data.game.status !== 'lobby' || !onlineUsers().includes(name)) return toast('Le maître du jeu doit être connecté au site avant le lancement.');
+	const previous = data.game.gameMaster;
+	if (previous === name) return toast(`${name} est déjà le maître du jeu.`);
 	if (data.game.players.includes(name)) leaveActiveGame(name);
-	data.game.gameMaster = name; save(); render(); toast('Maître du jeu désigné.');
+	data.game.gameMaster = name;
+	const rejoins = previous && previous !== name && !data.game.players.includes(previous);
+	if (rejoins) { data.game.players.push(previous); data.game.history.unshift(`${previous} n’est plus maître du jeu et rejoint les joueurs.`); }
+	save(); render(); toast(rejoins ? `Maître du jeu désigné. ${previous} rejoint les joueurs.` : 'Maître du jeu désigné.');
 }
 function showPlayerInfo(name) {
 	if (!isGM() || !data.game?.players.includes(name)) return;
@@ -2058,8 +2063,9 @@ function showGameHistory() {
 	if (!canManage() || !data.game) return;
 	const dialog = document.createElement('dialog');
 	dialog.className = 'player-dialog';
-	const events = villageHistory(data.game).slice().reverse().map((entry, index) => `<div class="feed-item"><strong>${index + 1}.</strong> ${esc(entry)}</div>`).join('') || '<p class="empty">Aucun événement enregistré.</p>';
-	const audit = (data.game.auditHistory || []).slice().reverse().map(entry => `<div class="feed-item"><strong>${esc(entry.actor || 'Système')}</strong> · ${esc(auditPhaseLabel(entry))}<br>${esc(formatAuditMessage(entry))}</div>`).join('') || '<p class="empty">Aucune action enregistrée.</p>';
+	const history = villageHistory(data.game);
+	const events = history.map((entry, index) => `<div class="feed-item"><strong>${history.length - index}.</strong> ${esc(entry)}</div>`).join('') || '<p class="empty">Aucun événement enregistré.</p>';
+	const audit = (data.game.auditHistory || []).map(entry => `<div class="feed-item"><strong>${esc(entry.actor || 'Système')}</strong> · ${esc(auditPhaseLabel(entry))}<br>${esc(formatAuditMessage(entry))}</div>`).join('') || '<p class="empty">Aucune action enregistrée.</p>';
 	dialog.innerHTML = `<form method="dialog"><button class="btn btn-quiet btn-small dialog-close" aria-label="Fermer">✕</button></form><div class="eyebrow">Journal complet · MJ</div><h2>Historique de la partie</h2><h3>Événements</h3><div class="feed">${events}</div><div class="divider"></div><h3>Actions et votes</h3><div class="feed">${audit}</div>`;
 	dialog.addEventListener('close', () => dialog.remove(), { once: true });
 	document.body.append(dialog);
