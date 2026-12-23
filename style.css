@@ -296,6 +296,7 @@ textarea:focus { border-color: var(--moss); box-shadow: 0 0 0 2px var(--moss-glo
 .vote-card.is-mayor { border-color: var(--gold); }
 .vote-card.is-mayor small { color: var(--gold); font-weight: 700; }
 .vote-card.selected { background: var(--gold-wash); box-shadow: inset 0 0 0 1px var(--gold); font-weight: 700; }
+.vote-cancel { margin-top: 10px; justify-content: space-between; }
 .vote-line { display: grid; gap: 4px; }
 .vote-line.leading strong { color: var(--red); }
 .vote-line.leading .vote-count { color: var(--red); font-weight: 700; }

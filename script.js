@@ -45,9 +45,9 @@ const ROLE_INFO = {
 	'Rival': 'Villageois qui reçoit en secret un des amoureux comme cible, tiré au hasard. Si sa cible est éliminée par le vote du village et qu’il a voté contre elle, il prend sa place dans le couple (ou le trouple) : l’autre amoureux ne meurt pas de chagrin et le Rival devient solitaire avec son couple.',
 	'Baba Yaga': 'Solitaire. Chaque nuit, elle avale une personne dans sa maison sur pattes de poulet, ou mange toutes les personnes déjà avalées. Une personne avalée ne peut ni parler ni voter ni utiliser son pouvoir de nuit : elle observe seulement. Les pouvoirs utilisés pendant la nuit où elle est avalée ou mangée sont annulés. Pendant le vote, le village peut accuser quelqu’un d’être Baba Yaga : si c’est elle, elle meurt, sinon rien ne se passe. Elle gagne seule si elle est la dernière survivante.',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.',
-	'Richard': 'Villageois dictateur. Une seule fois dans la partie, pendant un vote du village et s’il n’est pas maire, il peut faire un coup d’état : il tue immédiatement quelqu’un. S’il tue un loup-garou ou un solitaire, il devient automatiquement maire.',
-	'Juge': 'Villageois. Chaque jour, il choisit une personne qui ne pourra pas voter, ni à l’élection du maire ni au vote du village.',
-	'LIL BRO': 'Villageois. Il ne peut parler qu’en disant « LIL BRO » à l’oral. S’il dit autre chose, le maître du jeu peut le tuer (action irl).'
+	'Richard': 'Une seule fois dans la partie, pendant un vote du village et s’il n’est pas maire, il peut faire un coup d’état : il doit tuer quelqu’un. S’il tue un loup-garou ou un solitaire, il devient automatiquement maire.',
+	'Juge': 'Chaque jour, il choisit une personne qui ne pourra pas voter, ni à l’élection du maire ni au vote du village.',
+	'LIL BRO': 'Il ne peut parler qu’en disant « LIL BRO » à l’oral. S’il dit autre chose, le mj peut le tuer (action irl).'
 };
 const ROLE_CATEGORIES = {
 	Vanilla: [
@@ -102,8 +102,10 @@ const NIGHT_ORDER = [
 const USURP_PREFIX = 'Usurpateur:';
 const USURP_TURN_ROLES = ["L'infect père des loups", 'Grand méchant loup', 'Sorcière', 'Salvateur', 'Dormeur', 'Loup-garou blanc', 'Pyromane'];
 const USURP_REVEAL_ROLES = ['Voyante', 'Loup-garou voyante', 'Voyeur', 'Montreur d’ours'];
-const ROLE_LIMITS = { Doduick: 1 };
-function roleLimit(role) { return ROLE_LIMITS[role] ?? Infinity; }
+// Rôles sans limite : tous les autres (rôles à pouvoir) sont limités à 1 exemplaire par partie.
+const UNLIMITED_ROLES = ['Villageois', 'Loup-garou', 'LIL BRO'];
+function roleLimit(role) { return UNLIMITED_ROLES.includes(role) ? Infinity : 1; }
+function rolesOverLimit(roles) { return Object.entries(roles || {}).filter(([role, count]) => count > roleLimit(role)).map(([role]) => role); }
 const DEFAULT_ROLES = Object.fromEntries(Object.keys(ROLE_INFO).map(role => [role, 0]));
 let data = { users: [], currentUser: null, game: null, online: [] };
 let authMode = 'login';
@@ -558,7 +560,7 @@ function sendIntent(fn, args = []) {
 	const payload = JSON.stringify({ fn, args: args.map(arg => arg === null || arg === undefined ? null : String(arg)), fields });
 	return fb.set(dbRef(`match/intents/${uid}/${id}`), payload).then(() => toast('Action envoyée au MJ…'), () => toast('Envoi impossible : vérifie ta connexion.'));
 }
-const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'richardCoup', 'judgeBlock', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor', 'toggleCandidacy'];
+const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'cancelVote', 'richardCoup', 'judgeBlock', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor', 'toggleCandidacy'];
 function processIntents() {
 	if (!isProcessor() || sandbox || inflight || !fb) return;
 	const items = [];
@@ -1100,19 +1102,23 @@ function roleSetup() {
 	const assigned = Object.keys(game.assignments).length;
 	const assignmentsMatchRoles = roleCountsMatchAssignments(game);
 	const loversConflict = game.roles.Cupidon > 0 && game.roles.Tripidon > 0;
+	const overLimit = rolesOverLimit(game.roles);
 	return `<details class="accordion" open><summary>Rôles du village <span class="player-meta">${requested} rôle(s)</span></summary>
 		<div class="accordion-body"><p class="muted">Ajuste les rôles, puis attribue-en un à chaque joueur.</p>${roleRows}
 			${loversConflict ? '<p class="notice">Cupidon et Tripidon ne peuvent pas être configurés ensemble.</p>' : ''}
+			${overLimit.length ? `<p class="notice">Un seul exemplaire autorisé : ${overLimit.map(esc).join(', ')}. Retire les doublons.</p>` : ''}
 			<div class="divider"></div><h3>Attribution</h3>${rows ? `<div class="top-actions debug-row"><button class="btn btn-small" onclick="gmDealRoles()">Distribuer les rôles restants au hasard</button></div>${rows}` : '<p class="empty">En attente de joueurs.</p>'}
 			<p class="notice">${assigned} joueur(s) attribué(s) sur ${game.players.length}. Le total des rôles doit correspondre au nombre de joueurs.</p>
-			<button class="btn btn-primary full" onclick="startFirstNight()" ${game.players.length < MIN_PLAYERS || requested !== game.players.length || assigned !== game.players.length || !assignmentsMatchRoles || loversConflict ? 'disabled' : ''}>Lancer la partie</button>
+			<button class="btn btn-primary full" onclick="startFirstNight()" ${game.players.length < MIN_PLAYERS || requested !== game.players.length || assigned !== game.players.length || !assignmentsMatchRoles || loversConflict || overLimit.length ? 'disabled' : ''}>Lancer la partie</button>
 			${game.players.length < MIN_PLAYERS ? `<p class="player-meta">Il faut au moins ${MIN_PLAYERS} joueurs pour commencer (${game.players.length} actuellement).</p>` : requested > game.players.length ? `<p class="player-meta">Il y a plus de rôles (${requested}) que de joueurs (${game.players.length}) : retire des rôles.</p>` : ''}
 		</div></details>`;
 }
 function startFirstNight() {
 	const game = data.game;
 	if (!canManage() || game.players.includes(game.gameMaster) || Object.hasOwn(game.assignments, game.gameMaster) || game.players.length < (sandbox ? SANDBOX_MIN_PLAYERS : MIN_PLAYERS) || (sandbox && game.players.length !== game.playerLimit) || Object.values(game.roles).reduce((sum, count) => sum + count, 0) !== game.players.length || Object.keys(game.assignments).length !== game.players.length || !roleCountsMatchAssignments(game)) return toast('Vérifie la capacité, les rôles et les joueurs.');
-	if (game.roles.Cupidon && game.roles.Tripidon && !sandbox) return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
+	if (game.roles.Cupidon && game.roles.Tripidon) return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
+	const overLimit = rolesOverLimit(game.roles);
+	if (overLimit.length) return toast(`Un seul exemplaire autorisé : ${overLimit.join(', ')}.`);
 	game.phase = 'night'; game.status = 'playing'; game.round = 1; game.stage = 0; game.votes = {}; game.actions = {}; game.nightActors = {};
 	game.nightStages = buildNightStages(game);
 	game.history.unshift('La première nuit tombe.'); save(); render();
@@ -1123,7 +1129,20 @@ function candidateButtons(kind) {
 	const choices = kind === 'mayor' ? candidateList(game) : game.players.filter(isAlive);
 	const tag = name => kind === 'mayor' ? `<small>Candidat(e)${name === data.currentUser ? ' · toi' : ''}</small>` : name === game.mayor ? '<small>Maire · vote ×2</small>' : '';
 	const cls = name => [selected === name ? 'selected' : '', kind === 'mayor' ? 'is-candidate' : '', kind !== 'mayor' && name === game.mayor ? 'is-mayor' : ''].join(' ');
-	return `<div class="vote-grid">${choices.map(name => `<button class="btn vote-card ${cls(name)}" onclick="castVote(${jsArg(kind)}, ${jsArg(name)})">${esc(name)}${tag(name)}</button>`).join('')}</div>`;
+	const cancel = kind === 'day' && selected ? `<div class="top-actions vote-cancel"><span class="player-meta">Ton vote : <strong>${esc(selected)}</strong></span><button class="btn btn-small btn-quiet" onclick="cancelVote('day')">Retirer mon vote</button></div>` : '';
+	return `<div class="vote-grid">${choices.map(name => `<button class="btn vote-card ${cls(name)}" onclick="castVote(${jsArg(kind)}, ${jsArg(name)})">${esc(name)}${tag(name)}</button>`).join('')}</div>${cancel}`;
+}
+function cancelVote(kind) {
+	if (shouldSendIntent()) return sendIntent('cancelVote', [kind]);
+	const game = data.game;
+	if (blockedByPause()) return;
+	if (kind !== 'day' || game.phase !== 'vote') return;
+	if (game.tieBreak) return toast('Le vote est clos : le maire départage l’égalité.');
+	const previous = game.votes[data.currentUser];
+	if (!previous) return toast('Tu n’as pas encore voté.');
+	delete game.votes[data.currentUser];
+	recordAudit(`Retire son vote contre ${previous} (vote du village).`);
+	save(); render();
 }
 function castVote(kind, name) {
 	if (shouldSendIntent()) return sendIntent('castVote', [kind, name]);
@@ -2452,7 +2471,8 @@ function sandboxSetCount(role, value) {
 	const game = data.game;
 	if (!sandbox || game?.status !== 'lobby' || !ROLE_INFO[role]) return;
 	const count = Math.min(roleLimit(role), Math.max(0, Number(value) || 0));
-	if (Number(value) > roleLimit(role)) toast(`${role} : ${roleLimit(role)} exemplaire maximum.`);
+	if (Number(value) > roleLimit(role)) return toast(`${role} : ${roleLimit(role)} exemplaire maximum.`);
+	if (['Cupidon', 'Tripidon'].includes(role) && count > 0 && game.roles[role === 'Cupidon' ? 'Tripidon' : 'Cupidon'] > 0) return toast('Cupidon et Tripidon ne peuvent pas être dans la même partie.');
 	if (roleTotal(game) - (game.roles[role] || 0) + count > SANDBOX_MAX_PLAYERS) return toast(`${SANDBOX_MAX_PLAYERS} joueurs au maximum.`);
 	sandboxApplyRoles({ ...game.roles, [role]: count });
 }
@@ -2501,7 +2521,7 @@ function sandboxCompositionTools(game) {
 	const steppers = renderRoleCategories(role => {
 		const count = game.roles[role] || 0;
 		return `<div class="role-count ${count ? 'has-count' : ''}"><label>${esc(role)}<small>${esc(ROLE_INFO[role])}</small></label>
-			<div class="stepper"><button type="button" class="btn" aria-label="Retirer un ${esc(role)}" onclick="sandboxSetCount(${jsArg(role)}, ${count - 1})" ${count <= 0 ? 'disabled' : ''}>−</button><span class="stepper-value" aria-label="Nombre de ${esc(role)}">${count}</span><button type="button" class="btn" aria-label="Ajouter un ${esc(role)}" onclick="sandboxSetCount(${jsArg(role)}, ${count + 1})" ${total >= SANDBOX_MAX_PLAYERS ? 'disabled' : ''}>+</button></div></div>`;
+			<div class="stepper"><button type="button" class="btn" aria-label="Retirer un ${esc(role)}" onclick="sandboxSetCount(${jsArg(role)}, ${count - 1})" ${count <= 0 ? 'disabled' : ''}>−</button><span class="stepper-value" aria-label="Nombre de ${esc(role)}">${count}</span><button type="button" class="btn" aria-label="Ajouter un ${esc(role)}" onclick="sandboxSetCount(${jsArg(role)}, ${count + 1})" ${total >= SANDBOX_MAX_PLAYERS || count >= roleLimit(role) ? 'disabled' : ''}>+</button></div></div>`;
 	}, 'sandbox-roles');
 	const chosen = Object.entries(game.roles).filter(([, count]) => count > 0).map(([role, count]) => `${esc(role)}${count > 1 ? ` ×${count}` : ''}`).join(', ');
 	const roleChoices = current => `<option value="">Sans rôle</option>${Object.entries(game.roles).filter(([, count]) => count > 0).map(([role]) => `<option value="${esc(role)}" ${role === current ? 'selected' : ''}>${esc(role)}</option>`).join('')}`;
@@ -2509,7 +2529,7 @@ function sandboxCompositionTools(game) {
 	const seats = game.players.map(name => `<div class="debug-player"><span class="player-name">${who(name)}</span><select aria-label="Rôle de ${esc(name)}" onchange="sandboxAssign(${jsArg(name)}, this.value)">${roleChoices(game.assignments[name])}</select></div>`).join('');
 	return `<h3>Composition</h3>
 		<div class="top-actions debug-row"><button class="btn btn-small" onclick="sandboxClassicRoles()">Classique</button><button class="btn btn-small" onclick="sandboxRandomRoles()">Au hasard</button><button class="btn btn-small btn-quiet" onclick="sandboxClearRoles()">Tout vider</button></div>
-		<p class="player-meta">${total} rôle(s) · ${game.players.length} joueur(s)${chosen ? ` : ${chosen}` : ''}. Ajoute ou retire n’importe quel rôle : le nombre de faux joueurs suit tout seul (${SANDBOX_MIN_PLAYERS} à ${SANDBOX_MAX_PLAYERS}). Toutes les combinaisons sont permises, même Cupidon avec Tripidon.</p>
+		<p class="player-meta">${total} rôle(s) · ${game.players.length} joueur(s)${chosen ? ` : ${chosen}` : ''}. Ajoute ou retire n’importe quel rôle : le nombre de faux joueurs suit tout seul (${SANDBOX_MIN_PLAYERS} à ${SANDBOX_MAX_PLAYERS}). Les rôles à pouvoir sont limités à 1, et Cupidon ne va pas avec Tripidon.</p>
 		<details class="accordion sandbox-roles" ${sandbox.rolesOpen !== false ? 'open' : ''} ontoggle="sandbox.rolesOpen = this.open"><summary>Choisir les rôles</summary><div class="accordion-body">${steppers}</div></details>
 		<h3>Attribution</h3>
 		<div class="top-actions debug-row"><button class="btn btn-small" onclick="sandboxDealRoles()">Distribuer les rôles restants au hasard</button></div>
