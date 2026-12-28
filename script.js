@@ -41,7 +41,7 @@ const ROLE_INFO = {
 	'Usurpateur': 'Il gagne seul. Chaque nuit, il vole un vêtement à une personne et copie son rôle pour un tour. Il voit le rôle de chacun dans sa liste, mais chaque rôle a une chance sur quatre d’être un faux.',
 	'Loup-garou voyante': 'Loup-garou qui découvre chaque nuit le rôle d’un joueur, juste avant le réveil des loups. Elle ne vote pas pour dévorer, sauf si elle abandonne définitivement son pouvoir pendant son tour.',
 	'Chaise longue': 'Chaque nuit, change de place irl avec une autre personne. Le maître du jeu confirme le déplacement.',
-	'Joker': 'Il gagne avec les Phantom Thieves. La 1re et la 2e nuit, il recrute une personne par nuit qui rejoint son camp. À partir de la 2e nuit, une seule fois dans la partie, les Phantom Thieves peuvent forcer quelqu’un à révéler son rôle au jour. Après la 2e nuit, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
+	'Joker': 'Il gagne avec les Phantom Thieves. La 2e nuit, il recrute une seule personne qui rejoint son camp. À partir de cette nuit-là, une seule fois dans la partie, les Phantom Thieves peuvent voter pour forcer quelqu’un à révéler son rôle au jour (en cas d’égalité, le pouvoir est gardé). Après la 2e nuit, chaque nuit, ils protègent un des leurs pour la nuit (jamais deux fois de suite le même).',
 	'Rival': 'Villageois qui reçoit en secret un des amoureux comme cible, tiré au hasard. Si sa cible est éliminée par le vote du village et qu’il a voté contre elle, il prend sa place dans le couple (ou le trouple) : l’autre amoureux ne meurt pas de chagrin et le Rival devient solitaire avec son couple.',
 	'Baba Yaga': 'Solitaire. Chaque nuit, elle avale une personne dans sa maison sur pattes de poulet, ou mange toutes les personnes déjà avalées. Une personne avalée ne peut ni parler ni voter ni utiliser son pouvoir de nuit : elle observe seulement. Les pouvoirs utilisés pendant la nuit où elle est avalée ou mangée sont annulés. Pendant le vote, le village peut accuser quelqu’un d’être Baba Yaga : si c’est elle, elle meurt, sinon rien ne se passe. Elle gagne seule si elle est la dernière survivante.',
 	'Doduick': 'Doit énoncer à l’oral une notion de SES pendant la nuit. Le mj décide avant le début du jour s’il survit.',
@@ -78,7 +78,7 @@ const NIGHT_ORDER = [
 	{ role: 'Cupidon', firstNight: true, prompt: 'Désigne deux joueurs qui seront amoureux.' },
 	{ role: 'Tripidon', firstNight: true, prompt: 'Désigne trois joueurs qui formeront un trouple.' },
 	{ role: 'Amoureux', firstNight: true, gmOnly: true, when: game => game.players.some(player => isAlive(player) && ['Cupidon', 'Tripidon'].includes(game.assignments[player])), prompt: 'Les amoureux se réveillent et se reconnaissent. Le MJ confirme quand c’est fait.' },
-	{ role: JOKER, when: game => game.round <= 2 && (game.joker?.recruits || []).length < 2, prompt: 'Choisis une personne qui rejoint ton camp. Tu recrutes une personne la 1re nuit, puis la seconde la 2e nuit.' },
+	{ role: JOKER, when: game => game.round === 2 && !(game.joker?.recruits || []).length, prompt: 'Choisis la personne qui rejoint ton camp. Tu ne recrutes qu’une seule fois.' },
 	{ role: JOKER_CLAN, when: game => game.round >= 2, present: game => jokerClan(game).some(isAlive), prompt: 'Les Phantom Thieves se réveillent ensemble.' },
 	{ role: 'Goblin', gmOnly: true, prompt: 'Choisis la personne dont tu mangeras la nourriture en présentiel.' },
 	{ role: 'Chaise longue', gmOnly: true, prompt: 'La Chaise longue change de place en présentiel avec une autre personne. Le MJ confirme le déplacement.' },
@@ -144,6 +144,7 @@ let viewParts = { public: undefined, view: undefined };
 let lastFeedbackId = null;
 let published = { public: undefined, views: {} };
 let intentRun = null;
+let clanProtectDraft = '';
 let intentQueue = {};
 const handledIntents = new Set();
 function clone(value) { return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
@@ -520,6 +521,7 @@ function projectView(game, name) {
 	const copier = jokerCopier(game);
 	if (clan.includes(name) || copier === name) {
 		view.joker = clone(game.joker || {});
+		view.joker.voters = clanVoters(game);
 		game.players.filter(player => game.assignments[player] === JOKER).forEach(leader => { view.assignments[leader] = JOKER; });
 		share(JOKER); share(JOKER_CLAN);
 		if (copier && copier !== name) { view.actions.Usurpateur = clone(actions.Usurpateur); view.assignments[copier] = 'Usurpateur'; }
@@ -560,7 +562,7 @@ function sendIntent(fn, args = []) {
 	const payload = JSON.stringify({ fn, args: args.map(arg => arg === null || arg === undefined ? null : String(arg)), fields });
 	return fb.set(dbRef(`match/intents/${uid}/${id}`), payload).then(() => toast('Action envoyée au MJ…'), () => toast('Envoi impossible : vérifie ta connexion.'));
 }
-const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'cancelVote', 'richardCoup', 'judgeBlock', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor', 'toggleCandidacy'];
+const INTENT_ACTIONS = ['joinGame', 'leaveGame', 'castVote', 'castClanVote', 'cancelVote', 'richardCoup', 'judgeBlock', 'nightAction', 'usurperEchoAction', 'usePotion', 'hunterShot', 'mayorBreakTie', 'chooseMayorSuccessor', 'toggleCandidacy'];
 function processIntents() {
 	if (!isProcessor() || sandbox || inflight || !fb) return;
 	const items = [];
@@ -724,6 +726,33 @@ function jokerNightTeam(game) {
 const VILLAGE_POWER_ROLES = ['Voyante', 'Sorcière', 'Chasseur', 'Cupidon', 'Tripidon', 'Petite fille', 'Salvateur', 'Montreur d’ours', 'Dormeur', 'Voyeur', 'Goblin', 'Chaise longue', 'Doduick', 'Enfant sauvage', 'Richard', 'Juge'];
 function lostPower(game, role) { return Boolean(game?.villagePowersLost) && VILLAGE_POWER_ROLES.includes(role); }
 function isHunter(game, name) { return (game.assignments[name] === 'Chasseur' && !lostPower(game, 'Chasseur')) || usurperCopy(game, name) === 'Chasseur'; }
+// Votants des Phantom Thieves cette nuit. Un joueur ne sait pas qui le Voyeur a bloqué : sa vue reçoit la liste déjà calculée.
+function clanVoters(game) {
+	if (Array.isArray(game.joker?.voters)) return game.joker.voters;
+	const blocked = voyeurBlockedPlayers(game, JOKER_CLAN);
+	return jokerNightTeam(game).filter(name => isAlive(name) && !blocked.includes(name) && !isSwallowed(game, name));
+}
+function clanTargets(game) {
+	const team = jokerNightTeam(game);
+	return game.players.filter(name => isAlive(name) && !team.includes(name));
+}
+// Votes valables de la nuit en cours : { votant: cible }, cible vide = garder le pouvoir.
+function clanVotes(game) {
+	const votes = game.joker?.votes;
+	if (!isObj(votes) || votes.round !== game.round) return {};
+	const voters = clanVoters(game);
+	const targets = clanTargets(game);
+	return Object.fromEntries(Object.entries(votes.by || {}).filter(([voter, target]) => voters.includes(voter) && (target === '' || targets.includes(target))));
+}
+function clanTally(game) {
+	const counts = new Map();
+	Object.values(clanVotes(game)).forEach(target => counts.set(target, (counts.get(target) || 0) + 1));
+	return [...counts].sort((left, right) => right[1] - left[1]);
+}
+function clanVoteResult(game) {
+	const tally = clanTally(game);
+	return tally.length && tally[0][1] !== tally[1]?.[1] ? tally[0][0] || null : null;
+}
 const TEAM_WINS = { village: 'les villageois gagnent, car ils étaient', wolves: 'les loups-garous gagnent, car ils étaient', couple: 'les amoureux gagnent, car ils étaient', thieves: 'les Phantom Thieves gagnent, car ils étaient', usurper: 'l’Usurpateur gagne, car il était', whitewolf: 'le Loup-garou blanc gagne, car il était', pyromaniac: 'le Pyromane gagne, car il était', babayaga: 'Baba Yaga gagne, car elle était' };
 function markAliveBefore(game) { game.aliveBefore = game.players.filter(name => !game.dead.includes(name)); }
 function hasNightRole(role) {
@@ -1170,6 +1199,31 @@ function tieBreakPanel() {
 	else action = `<p class="notice">Le maire ${esc(game.mayor)} choisit qui est éliminé.</p>`;
 	return `<p class="muted">Égalité entre <strong>${tied.map(esc).join(', ')}</strong>. Le maire départage.</p>${action}${voteBoard()}`;
 }
+function castClanVote(name) {
+	if (shouldSendIntent()) return sendIntent('castClanVote', [name]);
+	const game = data.game;
+	if (blockedByPause()) return;
+	if (game?.status !== 'playing' || game.phase !== 'night' || !canSubmitRoleAction(JOKER_CLAN) || !clanVoters(game).includes(data.currentUser)) return toast('Tu ne peux pas voter avec les Phantom Thieves.');
+	if (game.joker?.revealUsed) return toast('Le pouvoir de révélation a déjà été utilisé.');
+	const target = name || '';
+	if (target && !clanTargets(game).includes(target)) return toast('Choisis une personne hors des Phantom Thieves.');
+	if (!isObj(game.joker)) game.joker = {};
+	if (!isObj(game.joker.votes) || game.joker.votes.round !== game.round) game.joker.votes = { round: game.round, by: {} };
+	game.joker.votes.by[data.currentUser] = target;
+	recordAudit(`Vote des Phantom Thieves : ${target ? `révéler ${target}` : 'garder le pouvoir'}.`);
+	save(); render();
+}
+function clanVotePanel() {
+	const game = data.game;
+	const votes = clanVotes(game);
+	const mine = votes[data.currentUser];
+	const card = (target, label) => `<button class="btn vote-card ${mine === target ? 'selected' : ''}" onclick="castClanVote(${jsArg(target)})">${label}</button>`;
+	const tally = clanTally(game);
+	const total = Object.keys(votes).length || 1;
+	const lines = tally.map(([target, count]) => `<div class="vote-line ${count === tally[0][1] ? 'leading' : ''}"><div><strong>${target ? esc(target) : 'Garder ce pouvoir'}</strong> <span class="vote-count">${count} voix</span></div><div class="vote-bar"><span style="width:${Math.round(count / total * 100)}%"></span></div><div class="player-meta">${Object.keys(votes).filter(voter => votes[voter] === target).map(esc).join(', ')}</div></div>`).join('');
+	const waiting = clanVoters(game).filter(name => !Object.hasOwn(votes, name));
+	return `<div class="vote-grid">${clanTargets(game).map(name => card(name, esc(name))).join('')}${card('', 'Garder ce pouvoir<small>Ne révéler personne</small>')}</div><div class="vote-board"><h3>Votes des Phantom Thieves</h3>${lines || '<p class="player-meta">Personne n’a encore voté.</p>'}<p class="player-meta">${waiting.length ? `Pas encore voté : ${waiting.map(esc).join(', ')}` : 'Tout le monde a voté.'}</p></div>`;
+}
 function voteBoard() {
 	const game = data.game;
 	const voters = game.players.filter(name => canVote(game, name));
@@ -1448,8 +1502,7 @@ function stagePanel() {
 	} else if (stage.role === JOKER) {
 		const clan = jokerClan(game);
 		const options = game.players.filter(name => isAlive(name) && !clan.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-		const recruits = (game.joker?.recruits || []).filter(name => game.players.includes(name));
-		action = `<div class="form-grid">${recruits.length ? `<p class="muted">Déjà dans ton camp : <strong>${recruits.map(esc).join(', ')}</strong>.</p>` : ''}${selectTarget('night-target', 'Personne qui rejoint ton camp', options)}<button class="btn" onclick="nightAction(JOKER)">Recruter</button></div>`;
+		action = `<div class="form-grid">${selectTarget('night-target', 'Personne qui rejoint ton camp', options)}<button class="btn" onclick="nightAction(JOKER)">Recruter</button></div>`;
 	} else if (stage.role === JOKER_CLAN) {
 		const clan = jokerClan(game);
 		const copier = jokerCopier(game);
@@ -1458,16 +1511,15 @@ function stagePanel() {
 		let fields = '';
 		if (game.round >= 3) {
 			const last = game.joker?.protectedLast || null;
-			const options = team.filter(name => isAlive(name) && name !== last).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-			fields += `<p class="notice">Protégez un des vôtres pour cette nuit : il ne peut pas mourir (loups, sorcière, pyromane…).${last ? ` ${esc(last)} a été protégé(e) la nuit dernière et ne peut pas l’être de nouveau.` : ''}</p>${selectTarget('night-target', 'Membre à protéger', `<option value="">Ne protéger personne</option>${options}`)}`;
+			const options = team.filter(name => isAlive(name) && name !== last).map(name => `<option value="${esc(name)}" ${clanProtectDraft === name ? 'selected' : ''}>${esc(name)}</option>`).join('');
+			fields += `<p class="notice">Protégez un des vôtres pour cette nuit : il ne peut pas mourir (loups, sorcière, pyromane…).${last ? ` ${esc(last)} a été protégé(e) la nuit dernière et ne peut pas l’être de nouveau.` : ''}</p><label>Membre à protéger<select id="night-target" onchange="clanProtectDraft = this.value"><option value="">Ne protéger personne</option>${options}</select></label>`;
 		}
 		if (!game.joker?.revealUsed) {
-			const options = game.players.filter(name => isAlive(name) && !team.includes(name)).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-			fields += `<p class="notice">Pouvoir à usage unique : vous pouvez forcer quelqu’un à révéler son rôle au village pendant le jour. Vous pouvez aussi le garder pour une prochaine nuit.</p>${selectTarget('joker-reveal', 'Personne forcée de révéler son rôle', `<option value="">Garder ce pouvoir</option>${options}`)}`;
+			fields += `<p class="notice">Pouvoir à usage unique : votez pour forcer quelqu’un à révéler son rôle au village pendant le jour, ou pour garder ce pouvoir. En cas d’égalité, il est gardé.</p>${clanVotePanel()}`;
 		} else {
 			fields += '<p class="player-meta">Le pouvoir de révélation a déjà été utilisé.</p>';
 		}
-		action = `<div class="form-grid">${members}${fields}<button class="btn" onclick="nightAction(JOKER_CLAN)">Confirmer</button></div>`;
+		action = `<div class="form-grid">${members}${fields}<button class="btn" onclick="nightAction(JOKER_CLAN)" ${!game.joker?.revealUsed && clanVoters(game).some(name => !Object.hasOwn(clanVotes(game), name)) ? 'disabled' : ''}>Confirmer</button></div>`;
 	} else if (stage.role === 'Amoureux') {
 		const lovers = (game.lovers || []).filter(name => game.players.includes(name));
 		action = `<p class="notice">${lovers.length > 1 ? `Les amoureux (${lovers.map(esc).join(', ')}) se reconnaissent.` : 'Aucun couple n’a été formé cette nuit.'}</p><button class="btn btn-primary" onclick="nightAction('Amoureux')">Les amoureux se sont reconnus</button>`;
@@ -1630,17 +1682,18 @@ function nightActionApply(game, role, decision, holder) {
 		if (!target || !isAlive(target) || clan.includes(target)) return fail('Choisis une personne qui n’est pas déjà dans ton camp.');
 		if (!isObj(game.joker)) game.joker = {};
 		if (!Array.isArray(game.joker.recruits)) game.joker.recruits = [];
-		if (game.joker.recruits.length >= 2) return fail('Ton camp est déjà complet.');
+		if (game.round !== 2 || game.joker.recruits.length) return fail('Tu ne peux recruter qu’une personne, la 2e nuit.');
 		game.joker.recruits.push(target);
 		game.actions[role] = { target };
 		toast(`${target} rejoint ton camp.`);
 	} else if (role === JOKER_CLAN) {
 		const target = game.round >= 3 ? document.getElementById('night-target')?.value || null : null;
-		const reveal = document.getElementById('joker-reveal')?.value || null;
+		const votes = clanVotes(game);
+		const waiting = game.joker?.revealUsed ? [] : clanVoters(game).filter(name => !Object.hasOwn(votes, name));
+		if (waiting.length) return fail(`Il manque le vote de ${waiting.join(', ')}.`);
+		const reveal = game.joker?.revealUsed ? null : clanVoteResult(game);
 		const clan = jokerNightTeam(game);
 		if (!isObj(game.joker)) game.joker = {};
-		if (reveal && game.joker.revealUsed) return fail('Le pouvoir de révélation a déjà été utilisé.');
-		if (reveal && (!isAlive(reveal) || clan.includes(reveal))) return fail('Choisis une personne hors des Phantom Thieves.');
 		if (target && (!isAlive(target) || !clan.includes(target))) return fail('Les Phantom Thieves ne peuvent protéger que l’un des leurs.');
 		if (target && target === game.joker.protectedLast) return fail('Les Phantom Thieves ne peuvent pas protéger deux nuits de suite la même personne.');
 		game.actions[role] = { protect: target, reveal };
@@ -2416,7 +2469,7 @@ function sandboxActor() {
 	if (stage.slot) { const holder = stagePlayer(game, stage); return { name: holder && isAlive(holder) ? holder : sandbox.gm, label: `${stage.role} ${stage.slot} : ${holder || 'absent'}` }; }
 	if (stage.echo) { const thief = game.actions.Usurpateur?.player; return { name: thief && isAlive(thief) ? thief : sandbox.gm, label: `${stage.label} : ${thief || 'absent'}` }; }
 	const roles = stage.roles || [stage.role];
-	const name = stage.role === JOKER_CLAN ? jokerNightTeam(game).find(isAlive) : game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
+	const name = stage.role === JOKER_CLAN ? (clanVoters(game).find(player => !game.joker?.revealUsed && !Object.hasOwn(clanVotes(game), player)) || clanVoters(game)[0]) : game.players.find(player => isAlive(player) && roles.includes(game.assignments[player]));
 	return { name: name || sandbox.gm, label: name ? `${stage.role} : ${name}` : `${stage.role} : personne en vie, le MJ peut passer` };
 }
 function sandboxGoActor() {
